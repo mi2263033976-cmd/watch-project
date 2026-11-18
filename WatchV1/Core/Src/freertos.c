@@ -37,6 +37,7 @@
 #include "queue.h"
 #include "lvgl.h"            /* LVGL：显示 + 控件 */
 #include "lv_port_disp.h"    /* 显示移植层：flush_cb / 注册显示设备 */
+#include "gui_guider.h"      /* GuiGuider 生成的界面（setup_ui / guider_ui） */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -93,6 +94,8 @@ TaskHandle_t aht21TaskHandle = NULL;   /* Aht21Task 句柄（动态创建，失�
 TaskHandle_t rxTaskHandle = NULL;       /* RxTask 句柄（动态创建，失败时为 NULL） */
 TaskHandle_t sensorTaskHandle = NULL;
 TaskHandle_t lvglTaskHandle = NULL;     /* LvglTask 句柄 */
+/* GuiGuider 的界面对象总表（gui_guider.h 里 extern 声明，这里给定义） */
+lv_ui guider_ui;
 /* 深度 1 的交接窗口：界面只要最新值，不要历史 ⇒ 配合 xQueueOverwrite 覆盖写 */
 QueueHandle_t sensorUiQueue = NULL;
 
@@ -421,50 +424,42 @@ static void StartRxTask(void *argument)
  *   · lv_init() 放在任务里而不是 main 里：保证"初始化"和"使用"永远在同一个上下文。
  * ═══════════════════════════════════════════════════════════════════════ */
 /* ═══════════════════════════════════════════════════════════════════════
- * LVGL 定时器回调：每秒把数字 +1
+ * LVGL 定时器回调：每秒把"时间"那一格 +1
  *   它跑在 lv_timer_handler() 的上下文里（= LvglTask），所以可以安全调 lv_*
+ *   ⚠️ 现在显示的是"运行秒数"，不是真实时间（时间源推到 Block B 的 BLE 对时）
  * ═══════════════════════════════════════════════════════════════════════ */
 static void ui_tick_cb(lv_timer_t *t)
 {
     static uint32_t ticks = 0U;
-    lv_obj_t *lbl = (lv_obj_t *)t->user_data;
+    (void)t;
 
     ticks++;
-    lv_label_set_text_fmt(lbl, "%u", (unsigned)ticks);
+    lv_label_set_text_fmt(guider_ui.screen_label_1, "%02u:%02u",
+                          (unsigned)(ticks / 60U), (unsigned)(ticks % 60U));
 }
 
 static void StartLvglTask(void *argument)
 {
-    lv_obj_t *scr;
-    lv_obj_t *lbl_counter;
-    lv_obj_t *lbl_env;
     (void)argument;
 
     lv_init();                    /* ① LVGL 内核初始化（必须先于一切 lv_* 调用） */
     lv_port_disp_init();          /* ② 注册显示设备：屏幕尺寸 + flush 回调 + 缓冲 */
 
-    /* ③ 最小界面：黑底 + 一个大数字（每秒 +1）+ 一行温湿度 */
-    scr = lv_scr_act();
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0x000000), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, LV_PART_MAIN);
+    /* ③ 界面交给 GuiGuider：setup_ui 建屏幕/控件并 lv_scr_load 切过去
+          —— 手写的 label 全部删除，界面定义在 GUI_Guider/setup_scr_screen.c */
+    setup_ui(&guider_ui);
 
-    lbl_counter = lv_label_create(scr);
-    lv_obj_set_style_text_font(lbl_counter, &lv_font_montserrat_32, LV_PART_MAIN);
-    lv_obj_set_style_text_color(lbl_counter, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_label_set_text(lbl_counter, "0");
-    lv_obj_align(lbl_counter, LV_ALIGN_CENTER, 0, -40);
-
-    lbl_env = lv_label_create(scr);
-    lv_obj_set_style_text_color(lbl_env, lv_color_hex(0x00FF00), LV_PART_MAIN);
-    lv_label_set_text(lbl_env, "T --.-  H --.-");
-    lv_obj_align(lbl_env, LV_ALIGN_CENTER, 0, 40);
-
-    /* ④ 计数器：挂在 LVGL 自己的定时器上，1 s 一次。
+    /* ④ 时间格：挂在 LVGL 自己的定时器上，1 s 一次。
          为什么不用 for(;;){osDelay(1000); 改 label}：那会把 lv_timer_handler()
          一起拖慢 1 秒，动画和刷新全卡住。挂定时器不影响主循环节奏。 */
-    lv_timer_create(ui_tick_cb, 1000, lbl_counter);
+    lv_timer_create(ui_tick_cb, 1000, NULL);
 
-    SEGGER_RTT_printf(0, "[LVGL] init done\r\n");
+    /* ⑤ MPU6050 借用 GuiGuider 里那行"日期"（screen_label_2，本来没人给它赋值）。
+         这样界面干净，不用另开第 4 行。
+         ⚠️ 格式必须塞得进那格：它只有 100 px 宽、16 号字 ≈ 12 个 ASCII 字符，
+            所以只显示 ax/ay 两个原始计数（az 留 RTT，倾斜时看 ax/ay 最直观）。 */
+
+    SEGGER_RTT_printf(0, "[LVGL] init done (GuiGuider UI)\r\n");
 
     for (;;) {
         sensor_sample_t s;
@@ -473,12 +468,34 @@ static void StartLvglTask(void *argument)
 
         /* ⑥ 取温湿度：超时给 0 = 非阻塞。LvglTask 绝不能被队列卡住。 */
         if ((sensorUiQueue != NULL) && (xQueueReceive(sensorUiQueue, &s, 0) == pdTRUE)) {
-            lv_label_set_text_fmt(lbl_env, "T %d.%d  H %d.%d%s",
+            /* 写到 GuiGuider 生成的"温湿度"标签上（对象名来自 setup_scr_screen.c） */
+            lv_label_set_text_fmt(guider_ui.screen_label_3, "T %d.%d C  H %d.%d %%",
                                   s.t_x10 / 10, (s.t_x10 < 0 ? -(s.t_x10 % 10) : (s.t_x10 % 10)),
-                                  s.h_x10 / 10, (s.h_x10 % 10),
-                                  s.stale ? " ?" : "");
+                                  s.h_x10 / 10, (s.h_x10 % 10));
             SEGGER_RTT_printf(0, "[UI] T=%d H=%d stale=%u\r\n",
                               (int)s.t_x10, (int)s.h_x10, (unsigned)s.stale);
+        }
+
+        /* ⑦ MPU6050：1 s 刷一次。
+              数据由 SensorTask 的设备表每 20 ms 刷新进 s_mpu_ctx（同文件全局）。
+              这里【直接读全局】是可容忍的：显示用途，撕裂窗口微秒级，
+              最坏情况是偶尔显示一帧混了新旧值 —— 肉眼看不出。
+              ⚠️ 若将来拿它做姿态控制/计步，必须改成队列交接（和温湿度同一套）。 */
+        {
+            static uint32_t mpu_dump = 0U;
+            uint32_t now = HAL_GetTick();
+            if ((now - mpu_dump) >= 1000U) {
+                mpu_dump = now;
+                lv_label_set_text_fmt(guider_ui.screen_label_2, "A %d,%d,%d",
+                                      (int)s_mpu_ctx.raw.ax,
+                                      (int)s_mpu_ctx.raw.ay,
+                                      (int)s_mpu_ctx.raw.az);
+                SEGGER_RTT_printf(0, "[MPU] ax=%d ay=%d az=%d  |  g=%d,%d,%d x1e3\r\n",
+                                  (int)s_mpu_ctx.raw.ax, (int)s_mpu_ctx.raw.ay, (int)s_mpu_ctx.raw.az,
+                                  (int)(s_mpu_ctx.conv.ax_g * 1000.0f),
+                                  (int)(s_mpu_ctx.conv.ay_g * 1000.0f),
+                                  (int)(s_mpu_ctx.conv.az_g * 1000.0f));
+            }
         }
 
         osDelay(5);               /* 5 ms 一轮：太小空转浪费 CPU，太大动画卡 */

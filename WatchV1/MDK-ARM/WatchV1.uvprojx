@@ -336,7 +336,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32F411xE,NDEBUG</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../SEGGER_RTT;../BSP;../BSP/LCD;../ST7789/Inc;../BSP/Sensor_Humidity_Temp;../BSP/SoftI2C;../BSP/Sensor_MPU6050;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F;../Middlewares/LVGL;../Middlewares/LVGL/lvgl</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../SEGGER_RTT;../BSP;../BSP/LCD;../ST7789/Inc;../BSP/Sensor_Humidity_Temp;../BSP/SoftI2C;../BSP/Sensor_MPU6050;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F;../Middlewares/LVGL;../Middlewares/LVGL/lvgl;../GUI_Guider</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -2407,6 +2407,46 @@
               <FileName>lv_textarea.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\Middlewares\LVGL\lvgl\src\widgets\lv_textarea.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>GUI_Guider</GroupName>
+          <Files>
+            <File>
+              <FileName>gui_guider.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\GUI_Guider\gui_guider.c</FilePath>
+            </File>
+            <File>
+              <FileName>setup_scr_screen.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\GUI_Guider\setup_scr_screen.c</FilePath>
+            </File>
+            <File>
+              <FileName>widgets_init.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\GUI_Guider\widgets_init.c</FilePath>
+            </File>
+            <File>
+              <FileName>events_init.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\GUI_Guider\events_init.c</FilePath>
+            </File>
+            <File>
+              <FileName>lv_font_SourceHanSerifSC_Regular_16.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\GUI_Guider\guider_fonts\lv_font_SourceHanSerifSC_Regular_16.c</FilePath>
+            </File>
+            <File>
+              <FileName>lv_font_SourceHanSerifSC_Regular_24.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\GUI_Guider\guider_fonts\lv_font_SourceHanSerifSC_Regular_24.c</FilePath>
+            </File>
+            <File>
+              <FileName>_DSC_2744_alpha_69x94.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\GUI_Guider\images\_DSC_2744_alpha_69x94.c</FilePath>
             </File>
           </Files>
         </Group>
