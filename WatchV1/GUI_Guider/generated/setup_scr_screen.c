@@ -50,11 +50,11 @@ void setup_scr_screen(lv_ui *ui)
     //Write codes screen_img_2
     ui->screen_img_2 = lv_img_create(ui->screen_cont_1);
     lv_obj_add_flag(ui->screen_img_2, LV_OBJ_FLAG_CLICKABLE);
-    lv_img_set_src(ui->screen_img_2, &_DSC_3061_alpha_240x280);
+    lv_img_set_src(ui->screen_img_2, &_DSC_3061_250x290);
     lv_img_set_pivot(ui->screen_img_2, 50,50);
     lv_img_set_angle(ui->screen_img_2, 0);
     lv_obj_set_pos(ui->screen_img_2, 0, 0);
-    lv_obj_set_size(ui->screen_img_2, 240, 280);
+    lv_obj_set_size(ui->screen_img_2, 250, 290);
 
     //Write style for screen_img_2, Part: LV_PART_MAIN, State: LV_STATE_DEFAULT.
     lv_obj_set_style_img_recolor_opa(ui->screen_img_2, 0, LV_PART_MAIN|LV_STATE_DEFAULT);

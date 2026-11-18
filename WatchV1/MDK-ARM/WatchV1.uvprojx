@@ -2444,9 +2444,9 @@
               <FilePath>..\GUI_Guider\generated\guider_fonts\lv_font_SourceHanSerifSC_Regular_24.c</FilePath>
             </File>
             <File>
-              <FileName>_DSC_3061_alpha_240x280.c</FileName>
+              <FileName>_DSC_3061_250x290.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\GUI_Guider\generated\images\_DSC_3061_alpha_240x280.c</FilePath>
+              <FilePath>..\GUI_Guider\generated\images\_DSC_3061_250x290.c</FilePath>
             </File>
           </Files>
         </Group>

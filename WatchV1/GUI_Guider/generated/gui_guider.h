@@ -49,7 +49,7 @@ extern lv_ui guider_ui;
 
 
 void setup_scr_screen(lv_ui *ui);
-LV_IMG_DECLARE(_DSC_3061_alpha_240x280);
+LV_IMG_DECLARE(_DSC_3061_250x290);
 
 LV_FONT_DECLARE(lv_font_SourceHanSerifSC_Regular_24)
 LV_FONT_DECLARE(lv_font_SourceHanSerifSC_Regular_16)
