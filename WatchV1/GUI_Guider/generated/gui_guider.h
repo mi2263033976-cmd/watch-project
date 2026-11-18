@@ -21,10 +21,10 @@ typedef struct
 	lv_obj_t *screen;
 	bool screen_del;
 	lv_obj_t *screen_cont_1;
+	lv_obj_t *screen_img_2;
 	lv_obj_t *screen_label_1;
 	lv_obj_t *screen_label_2;
 	lv_obj_t *screen_label_3;
-	lv_obj_t *screen_img_1;
 }lv_ui;
 
 typedef void (*ui_setup_scr_t)(lv_ui * ui);
@@ -49,7 +49,7 @@ extern lv_ui guider_ui;
 
 
 void setup_scr_screen(lv_ui *ui);
-LV_IMG_DECLARE(_DSC_2744_alpha_69x94);
+LV_IMG_DECLARE(_DSC_3061_alpha_240x280);
 
 LV_FONT_DECLARE(lv_font_SourceHanSerifSC_Regular_24)
 LV_FONT_DECLARE(lv_font_SourceHanSerifSC_Regular_16)
