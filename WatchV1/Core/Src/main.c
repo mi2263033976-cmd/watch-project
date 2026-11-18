@@ -35,6 +35,7 @@
 #include "mpu6050.h"
 #include "mpu6050_handler.h"
 
+#define FW_TAG "v1.0-W10"   /* 版本号：改版本时手工改这行；日期时间由编译器宏自动填 */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -153,6 +154,7 @@ int main(void)
 
   SEGGER_RTT_Init();                            /* 先把日志起起来（下面才好打） */
   SEGGER_RTT_printf(0, "--- boot ---\r\n");
+  SEGGER_RTT_printf(0, "[BUILD] %s | %s %s\r\n", FW_TAG, __DATE__, __TIME__);   /* build-id：板子自己报是哪次编的 */
 
   mpu6050_handler_set_delay(HAL_Delay);      /* ← 把平台的延时接给 handler */
 

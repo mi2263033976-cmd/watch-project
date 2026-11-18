@@ -62,6 +62,13 @@ typedef struct {
     dev_read_fn read;       /* 读一次（非阻塞）                   */
     void       *ctx;        /* 该器件自己的出参缓冲/状态           */
 } dev_item_t;
+/* 传感器 → 界面 的交接数据（跨任务只走队列，不直接调 lv_*）
+ * 用 ×10 定点而不是 float：避开 RTT %f，也避开 printf 浮点库的开销。 */
+typedef struct {
+    int16_t t_x10;      /* 温度 ×10（如 243 = 24.3°C） */
+    int16_t h_x10;      /* 湿度 ×10 */
+    uint8_t stale;      /* 0 = 本次新鲜；非 0 = handler 给的是旧缓存 */
+} sensor_sample_t;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -86,6 +93,8 @@ TaskHandle_t aht21TaskHandle = NULL;   /* Aht21Task 句柄（动态创建，失�
 TaskHandle_t rxTaskHandle = NULL;       /* RxTask 句柄（动态创建，失败时为 NULL） */
 TaskHandle_t sensorTaskHandle = NULL;
 TaskHandle_t lvglTaskHandle = NULL;     /* LvglTask 句柄 */
+/* 深度 1 的交接窗口：界面只要最新值，不要历史 ⇒ 配合 xQueueOverwrite 覆盖写 */
+QueueHandle_t sensorUiQueue = NULL;
 
 /* USER CODE END Variables */
 /* Definitions for defaultTask */
@@ -136,6 +145,12 @@ void MX_FREERTOS_Init(void) {
    * 句柄为 NULL 时往队列发事件 = 访问空指针。 */
   if (uart_rx_init() != HAL_OK) {
     SEGGER_RTT_printf(0, "[ERR] uart_rx_init failed (heap?)\r\n");
+  }
+
+  /* 传感器 → 界面 的交接队列：深度 1，发送端用 xQueueOverwrite（永远保留最新值） */
+  sensorUiQueue = xQueueCreate(1, sizeof(sensor_sample_t));
+  if (sensorUiQueue == NULL) {
+    SEGGER_RTT_printf(0, "[ERR] sensorUiQueue create failed (heap?)\r\n");
   }
   /* USER CODE END RTOS_QUEUES */
 
@@ -319,6 +334,15 @@ static void StartAht21Task(void *argument)
     UBaseType_t hw = uxTaskGetStackHighWaterMark(NULL);   /* NULL = 当前任务 */
     SEGGER_RTT_printf(0, "stack_hw=%u word\r\n", (unsigned)hw);
 
+    /* 交给界面：写队列，不碰 lv_*（跨任务调 lv_* 会抢 LVGL 内部状态） */
+    if (sensorUiQueue != NULL) {
+      sensor_sample_t s;
+      s.t_x10 = (int16_t)(t * 10.0f);
+      s.h_x10 = (int16_t)(h * 10.0f);
+      s.stale = (st == AHT21_H_OK) ? 0U : 1U;
+      (void)xQueueOverwrite(sensorUiQueue, &s);          /* 深度 1 专用 API */
+    }
+
     vTaskDelay(pdMS_TO_TICKS(1000));
   }
 }
@@ -396,35 +420,67 @@ static void StartRxTask(void *argument)
  *     别的任务要更新界面，只能写全局变量 / 发队列，由这里自己去取。
  *   · lv_init() 放在任务里而不是 main 里：保证"初始化"和"使用"永远在同一个上下文。
  * ═══════════════════════════════════════════════════════════════════════ */
+/* ═══════════════════════════════════════════════════════════════════════
+ * LVGL 定时器回调：每秒把数字 +1
+ *   它跑在 lv_timer_handler() 的上下文里（= LvglTask），所以可以安全调 lv_*
+ * ═══════════════════════════════════════════════════════════════════════ */
+static void ui_tick_cb(lv_timer_t *t)
+{
+    static uint32_t ticks = 0U;
+    lv_obj_t *lbl = (lv_obj_t *)t->user_data;
+
+    ticks++;
+    lv_label_set_text_fmt(lbl, "%u", (unsigned)ticks);
+}
+
 static void StartLvglTask(void *argument)
 {
     lv_obj_t *scr;
-    lv_obj_t *label;
-    lv_obj_t *label2;
+    lv_obj_t *lbl_counter;
+    lv_obj_t *lbl_env;
     (void)argument;
 
     lv_init();                    /* ① LVGL 内核初始化（必须先于一切 lv_* 调用） */
     lv_port_disp_init();          /* ② 注册显示设备：屏幕尺寸 + flush 回调 + 缓冲 */
 
-    /* ③ 最小界面：黑底 + 两行字，用来验证「显示链通了、颜色对了、能刷新」 */
+    /* ③ 最小界面：黑底 + 一个大数字（每秒 +1）+ 一行温湿度 */
     scr = lv_scr_act();
     lv_obj_set_style_bg_color(scr, lv_color_hex(0x000000), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, LV_PART_MAIN);
 
-    label = lv_label_create(scr);
-    lv_label_set_text(label, "hello LVGL");
-    lv_obj_set_style_text_color(label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_align(label, LV_ALIGN_CENTER, 0, -16);
+    lbl_counter = lv_label_create(scr);
+    lv_obj_set_style_text_font(lbl_counter, &lv_font_montserrat_32, LV_PART_MAIN);
+    lv_obj_set_style_text_color(lbl_counter, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_label_set_text(lbl_counter, "0");
+    lv_obj_align(lbl_counter, LV_ALIGN_CENTER, 0, -40);
 
-    label2 = lv_label_create(scr);
-    lv_label_set_text(label2, "240x280 RGB565");
-    lv_obj_set_style_text_color(label2, lv_color_hex(0x00FF00), LV_PART_MAIN);   /* 绿：用来一眼看出颜色对不对 */
-    lv_obj_align(label2, LV_ALIGN_CENTER, 0, 16);
+    lbl_env = lv_label_create(scr);
+    lv_obj_set_style_text_color(lbl_env, lv_color_hex(0x00FF00), LV_PART_MAIN);
+    lv_label_set_text(lbl_env, "T --.-  H --.-");
+    lv_obj_align(lbl_env, LV_ALIGN_CENTER, 0, 40);
+
+    /* ④ 计数器：挂在 LVGL 自己的定时器上，1 s 一次。
+         为什么不用 for(;;){osDelay(1000); 改 label}：那会把 lv_timer_handler()
+         一起拖慢 1 秒，动画和刷新全卡住。挂定时器不影响主循环节奏。 */
+    lv_timer_create(ui_tick_cb, 1000, lbl_counter);
 
     SEGGER_RTT_printf(0, "[LVGL] init done\r\n");
 
     for (;;) {
-        lv_timer_handler();       /* ④ 处理 LVGL 的定时/刷新逻辑，必须周期调用 */
+        sensor_sample_t s;
+
+        lv_timer_handler();       /* ⑤ 处理 LVGL 的定时/刷新逻辑，必须周期调用 */
+
+        /* ⑥ 取温湿度：超时给 0 = 非阻塞。LvglTask 绝不能被队列卡住。 */
+        if ((sensorUiQueue != NULL) && (xQueueReceive(sensorUiQueue, &s, 0) == pdTRUE)) {
+            lv_label_set_text_fmt(lbl_env, "T %d.%d  H %d.%d%s",
+                                  s.t_x10 / 10, (s.t_x10 < 0 ? -(s.t_x10 % 10) : (s.t_x10 % 10)),
+                                  s.h_x10 / 10, (s.h_x10 % 10),
+                                  s.stale ? " ?" : "");
+            SEGGER_RTT_printf(0, "[UI] T=%d H=%d stale=%u\r\n",
+                              (int)s.t_x10, (int)s.h_x10, (unsigned)s.stale);
+        }
+
         osDelay(5);               /* 5 ms 一轮：太小空转浪费 CPU，太大动画卡 */
     }
 }
