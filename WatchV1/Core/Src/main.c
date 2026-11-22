@@ -1,4 +1,4 @@
-/* USER CODE BEGIN Header */
+﻿/* USER CODE BEGIN Header */
 /**
   ******************************************************************************
   * @file           : main.c
@@ -20,6 +20,7 @@
 #include "main.h"
 #include "cmsis_os.h"
 #include "dma.h"
+#include "i2c.h"
 #include "spi.h"
 #include "usart.h"
 #include "gpio.h"
@@ -29,6 +30,7 @@
 #include "SEGGER_RTT.h"
 #include <stdio.h>
 #include "lcd.h"
+#include "cst816t.h"   /* CST816T 触摸（I2C3） */
 #include "aht21.h"
 #include "soft_i2c.h"
 #include "aht21_handler.h"
@@ -149,6 +151,7 @@ int main(void)
   MX_DMA_Init();
   MX_USART1_UART_Init();
   MX_SPI1_Init();
+  MX_I2C3_Init();
   /* USER CODE BEGIN 2 */
   i2c_gpio_init();         /* ⚠️ 必须留在 USER CODE 区：把 PB7/PB8  覆盖成开漏（放生成区会被 CubeMX 删掉） */
 
@@ -200,6 +203,52 @@ int main(void)
   SEGGER_RTT_printf(0, "LCD init done\r\n");
 
   LCD_Backlight(1);                                      /* ④ 背光开启 */
+
+
+  /* ⑤ 触摸初始化（第一段验收：只要 RTT 打出 init OK 就说明 I2C3 + 复位 + 配置都通）
+     依据：CST816T 驱动文档 P2（ChipID 0xB5）/ P6（复位时序）/ P10（0xFA 模式、0xFE 禁自动睡眠） */
+  {
+    cst816t_err_t tp_ret = cst816t_init();
+    SEGGER_RTT_printf(0, "[TP] init ret=%d\r\n", (int)tp_ret);
+
+    /* 供电对比实验（临时，验完删）：
+       判据 —— 关背光后能扫到设备 ⇒ 是"背光抢电"导致欠压；两次都扫不到 ⇒ 与供电无关 */
+#if TP_DIAG   /* 触摸诊断总开关：0=关（正式版），1=开（排查用）。定义在 cst816t.h */
+    if (tp_ret != CST816T_OK) {
+      SEGGER_RTT_printf(0, "[PWR] === backlight ON ===\r\n");
+      LCD_Backlight(1); HAL_Delay(300); cst816t_scan();
+      SEGGER_RTT_printf(0, "[PWR] === backlight OFF ===\r\n");
+      LCD_Backlight(0); HAL_Delay(300); cst816t_scan();
+      LCD_Backlight(1);
+      SEGGER_RTT_printf(0, "[PWR] === done ===\r\n");
+      /* 复位极性实验（临时，验完删）：哪一态能 ACK 就说明哪个是工作态 */
+      SEGGER_RTT_printf(0, "[TP] === reset polarity ===\r\n");
+      cst816t_probe_reset_polarity();
+
+      /* 回环/自证（临时）：绕过 I2C3 外设，用 GPIO 模拟 I2C 再扫一遍
+         判据：能扫到 0x15 ⇒ 硬件 I2C 配置问题；也扫不到 ⇒ 从机侧（芯片/供电/接线）问题 */
+      HAL_Delay(300);   /* 让 RTT 宿主先把前面的打印读走，否则下面几行会被丢 */
+      SEGGER_RTT_printf(0, "[TP] === bitbang self-test ===\r\n");
+      HAL_Delay(50);
+      cst816t_bitbang_scan();
+
+      /* 写—读—比对：判断"通信是否真的建立"（比单读 ChipID 更细的三层判据） */
+      HAL_Delay(100);
+      SEGGER_RTT_printf(0, "[TP] === write/read compare ===\r\n");
+      cst816t_write_read_test();
+
+      /* 三组引脚对照（A PA8/PB4 · B PB6/PB4 · C PB6/PB7 对照）—— 定位"到底哪两个脚上有芯片" */
+      HAL_Delay(200);
+      SEGGER_RTT_printf(0, "[TP] === scan matrix ===\r\n");
+      cst816t_scan_matrix();
+
+      /* 软件 I2C 完整读 ChipID（逐步打印 ACK），与硬件 I2C 的结果对照 */
+      HAL_Delay(200);
+      SEGGER_RTT_printf(0, "[TP] === bitbang read ChipID ===\r\n");
+      cst816t_bitbang_readid();
+    }
+#endif /* TP_DIAG */
+  }
   /* ⑤ 显示已交给 LVGL（2026-11-16 起）：
      界面在 freertos.c 的 StartLvglTask 里建，这里只保留"硬件准备好"这一步。
      原来的四色轮播 + DrawString 冒烟测试已删除——它们会和 LVGL 抢屏。

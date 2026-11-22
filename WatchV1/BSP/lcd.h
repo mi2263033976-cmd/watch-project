@@ -1,4 +1,4 @@
-/**
+﻿/**
   ******************************************************************************
   * @file    lcd.h
   * @brief   1.69" ST7789 (240x280, SPI) 最小驱动 —— W1 探路版
@@ -12,9 +12,9 @@
 
 /* ---- 屏幕尺寸与显存偏移 ---- */
 #define LCD_WIDTH     240
-#define LCD_HEIGHT    280
+#define LCD_HEIGHT    284     /* P183B001-CTP：240x284（官方规格书） */
 #define LCD_X_OFFSET  0
-#define LCD_Y_OFFSET  20     /* 本屏 240x280，而 ST7789 显存是 240x320，行要 +20 */
+#define LCD_Y_OFFSET  18     /* (320-284)/2 = 18 */
 
 /* ---- RGB565 常用色 ---- */
 #define LCD_BLACK   0x0000

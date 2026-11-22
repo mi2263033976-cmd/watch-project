@@ -38,6 +38,7 @@
 #include "lvgl.h"            /* LVGL：显示 + 控件 */
 #include "lv_port_disp.h"    /* 显示移植层：flush_cb / 注册显示设备 */
 #include "gui_guider.h"      /* GuiGuider 生成的界面（setup_ui / guider_ui） */
+#include "cst816t.h"        /* 触摸驱动（只为读 bit-bang 自证结果） */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -105,7 +106,7 @@ osThreadId_t defaultTaskHandle;
 const osThreadAttr_t defaultTask_attributes = {
   .name = "defaultTask",
   .stack_size = 128 * 4,
-  .priority = (osPriority_t) osPriorityNormal,
+  .priority = (osPriority_t) osPriorityIdle,   /* ⚠️ 生成区！CubeMX 每次重生成都会冲回 osPriorityNormal，重生成后必查（2026-11-13 定案） */
 };
 
 /* Private function prototypes -----------------------------------------------*/
@@ -246,6 +247,14 @@ void StartDefaultTask(void *argument)
 static mpu6050_data_t s_mpu_ctx;
 
 /* ── 适配：把"裸驱动的返回值"翻译成表能看懂的 DEV_OK / DEV_ERR ─────── */
+/* ⚠️ 这里【故意】用裸驱动 mpu6050_read()，不走 mpu6050_handler ——
+ *    理由：设备表的硬契约是「read() 非阻塞」，而 handler 一次调用最多重试 3 次、
+ *    每次隔 1 ms（MPU6050_H_MAX_TRIES / MPU6050_H_RETRY_DELAY_MS）+ 阻塞延时，
+ *    20 ms 周期里塞进去会把总线挤给同一张表里的其他器件 ⇒ 等于在契约上骗人。
+ *    handler 留着给将来的【计步 / 姿态】（要中断驱动 read_if_new + 新鲜度），那时才用它。
+ *    代价（已知）：失败时 s_mpu_ctx 仍是上一次的值，屏上看不出“这一秒没读到”，
+ *    只有 fail_cnt 在涨 ⇒ 待补一个 valid 位（记在 teaching/progress.md 的 W11 欠账）。
+ *    判据备忘：需要“区分真值/旧值、重试、新鲜度、多步初始化”这四样之一时才上 handler。 */
 static dev_result_t MpuAdapterRead(void *ctx)
 {
     mpu6050_data_t *d = (mpu6050_data_t *)ctx;
@@ -278,7 +287,7 @@ uint8_t SensorFailCount(const char *name, uint16_t *fail_out)
   return 0;
 }
 
-/* ── 表驱动采样任务：3 句话，3 个坑 ─────────────────────────────────── */
+/* ── 表驱动采样任务：mpu6050 ─────────────────────────────────── */
 static void StartSensorTask(void *argument)
 {
   (void)argument;
@@ -490,6 +499,22 @@ static void StartLvglTask(void *argument)
                                       (int)s_mpu_ctx.raw.ax,
                                       (int)s_mpu_ctx.raw.ay,
                                       (int)s_mpu_ctx.raw.az);
+                {   /* 触摸 bit-bang 自证结果：启动期打印会丢，这里**只打一次**，稳 */
+                    static uint8_t shown = 0U;
+                    if ((shown < 3U) && (g_bb_done != 0U)) {
+                        shown++;
+                        SEGGER_RTT_printf(0, "[DIAG] matrix A=%u(0x%02X) B=%u(0x%02X) C=%u(0x%02X) D=%u E=%u | bbW=%u reg=%u rd=%u id=0x%02X | wr/rd/val %u,%u,0x%02X\r\n",
+                                          (unsigned)g_mx_dev[0], (unsigned)g_mx_first[0],
+                                          (unsigned)g_mx_dev[1], (unsigned)g_mx_first[1],
+                                          (unsigned)g_mx_dev[2], (unsigned)g_mx_first[2],
+                                          (unsigned)g_mx_dev[3], (unsigned)g_mx_dev[4],
+                                          (unsigned)g_br_aw, (unsigned)g_br_ar, (unsigned)g_br_arr, (unsigned)g_br_id,
+                                          (unsigned)g_wr_ok[0], (unsigned)g_rd_ok[0], (unsigned)g_rd_val[0]);
+                        SEGGER_RTT_printf(0, "[BB-SUMMARY] idle SCL=%u SDA=%u devices=%u first=0x%02X\r\n",
+                                          (unsigned)g_bb_idle_scl, (unsigned)g_bb_idle_sda,
+                                          (unsigned)g_bb_devices, (unsigned)g_bb_first_id);
+                    }
+                }
                 SEGGER_RTT_printf(0, "[MPU] ax=%d ay=%d az=%d  |  g=%d,%d,%d x1e3\r\n",
                                   (int)s_mpu_ctx.raw.ax, (int)s_mpu_ctx.raw.ay, (int)s_mpu_ctx.raw.az,
                                   (int)(s_mpu_ctx.conv.ax_g * 1000.0f),

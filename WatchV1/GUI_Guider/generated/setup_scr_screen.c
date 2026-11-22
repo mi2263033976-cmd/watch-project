@@ -1,4 +1,4 @@
-/*
+﻿/*
 * Copyright 2026 NXP
 * NXP Proprietary. This software is owned or controlled by NXP and may only be used strictly in
 * accordance with the applicable license terms. By expressly accepting such terms or by downloading, installing,
@@ -20,7 +20,7 @@ void setup_scr_screen(lv_ui *ui)
 {
     //Write codes screen
     ui->screen = lv_obj_create(NULL);
-    lv_obj_set_size(ui->screen, 240, 280);
+    lv_obj_set_size(ui->screen, 240, 284);   /* ★ 2026-11-22：屏是 240x284，改小会露出白色底 */
     lv_obj_set_scrollbar_mode(ui->screen, LV_SCROLLBAR_MODE_OFF);
 
     //Write style for screen, Part: LV_PART_MAIN, State: LV_STATE_DEFAULT.
@@ -29,11 +29,11 @@ void setup_scr_screen(lv_ui *ui)
     //Write codes screen_cont_1
     ui->screen_cont_1 = lv_obj_create(ui->screen);
     lv_obj_set_pos(ui->screen_cont_1, 0, 0);
-    lv_obj_set_size(ui->screen_cont_1, 240, 280);
+    lv_obj_set_size(ui->screen_cont_1, 240, 284);   /* ★ 同上：容器铺满 284，底图 250x290 足够盖住 */
     lv_obj_set_scrollbar_mode(ui->screen_cont_1, LV_SCROLLBAR_MODE_OFF);
 
     //Write style for screen_cont_1, Part: LV_PART_MAIN, State: LV_STATE_DEFAULT.
-    lv_obj_set_style_border_width(ui->screen_cont_1, 2, LV_PART_MAIN|LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(ui->screen_cont_1, 0, LV_PART_MAIN|LV_STATE_DEFAULT);   /* ★ 2026-11-22：2px 蓝边会把底图挤到内侧，露出左右蓝边 */
     lv_obj_set_style_border_opa(ui->screen_cont_1, 255, LV_PART_MAIN|LV_STATE_DEFAULT);
     lv_obj_set_style_border_color(ui->screen_cont_1, lv_color_hex(0x2195f6), LV_PART_MAIN|LV_STATE_DEFAULT);
     lv_obj_set_style_border_side(ui->screen_cont_1, LV_BORDER_SIDE_FULL, LV_PART_MAIN|LV_STATE_DEFAULT);
