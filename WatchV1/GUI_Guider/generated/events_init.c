@@ -1,4 +1,4 @@
-/*
+﻿/*
 * Copyright 2026 NXP
 * NXP Proprietary. This software is owned or controlled by NXP and may only be used strictly in
 * accordance with the applicable license terms. By expressly accepting such terms or by downloading, installing,
@@ -15,6 +15,58 @@
 #include "freemaster_client.h"
 #endif
 
+
+static void screen_event_handler (lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    switch (code) {
+    case LV_EVENT_CLICKED:
+    {
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void screen_btn_1_event_handler (lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    switch (code) {
+    case LV_EVENT_CLICKED:
+    {
+        lv_scr_load(guider_ui.screen_1);   /* ★ 无动画切页：动画被打断会让屏坐标歪掉 ⇒ 白屏 */
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void events_init_screen (lv_ui *ui)
+{
+    lv_obj_add_event_cb(ui->screen, screen_event_handler, LV_EVENT_ALL, ui);
+    lv_obj_add_event_cb(ui->screen_btn_1, screen_btn_1_event_handler, LV_EVENT_ALL, ui);
+}
+
+static void screen_1_btn_1_event_handler (lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    switch (code) {
+    case LV_EVENT_CLICKED:
+    {
+        lv_scr_load(guider_ui.screen);     /* ★ 同上 */
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void events_init_screen_1 (lv_ui *ui)
+{
+    lv_obj_add_event_cb(ui->screen_1_btn_1, screen_1_btn_1_event_handler, LV_EVENT_ALL, ui);
+}
 
 
 void events_init(lv_ui *ui)

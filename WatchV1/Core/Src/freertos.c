@@ -1,4 +1,4 @@
-/* USER CODE BEGIN Header */
+﻿/* USER CODE BEGIN Header */
 /**
   ******************************************************************************
   * File Name          : freertos.c
@@ -34,9 +34,11 @@
 #include "usart.h"
 #include "frame.h"
 #include "string.h"
+#include "semphr.h"   // FreeRTOS 信号量
 #include "queue.h"
 #include "lvgl.h"            /* LVGL：显示 + 控件 */
-#include "lv_port_disp.h"    /* 显示移植层：flush_cb / 注册显示设备 */
+#include "lv_port_disp.h"
+#include "lv_port_indev.h"    /* 显示移植层：flush_cb / 注册显示设备 */
 #include "gui_guider.h"      /* GuiGuider 生成的界面（setup_ui / guider_ui） */
 #include "cst816t.h"        /* 触摸驱动（只为读 bit-bang 自证结果） */
 /* USER CODE END Includes */
@@ -95,6 +97,7 @@ TaskHandle_t aht21TaskHandle = NULL;   /* Aht21Task 句柄（动态创建，失�
 TaskHandle_t rxTaskHandle = NULL;       /* RxTask 句柄（动态创建，失败时为 NULL） */
 TaskHandle_t sensorTaskHandle = NULL;
 TaskHandle_t lvglTaskHandle = NULL;     /* LvglTask 句柄 */
+TaskHandle_t touchTaskHandle = NULL;    /* TouchTask 句柄 */
 /* GuiGuider 的界面对象总表（gui_guider.h 里 extern 声明，这里给定义） */
 lv_ui guider_ui;
 /* 深度 1 的交接窗口：界面只要最新值，不要历史 ⇒ 配合 xQueueOverwrite 覆盖写 */
@@ -106,7 +109,7 @@ osThreadId_t defaultTaskHandle;
 const osThreadAttr_t defaultTask_attributes = {
   .name = "defaultTask",
   .stack_size = 128 * 4,
-  .priority = (osPriority_t) osPriorityIdle,   /* ⚠️ 生成区！CubeMX 每次重生成都会冲回 osPriorityNormal，重生成后必查（2026-11-13 定案） */
+  .priority = (osPriority_t) osPriorityNormal,
 };
 
 /* Private function prototypes -----------------------------------------------*/
@@ -115,6 +118,7 @@ static void StartAht21Task(void *argument);
 static void StartRxTask(void *argument);
 static void StartSensorTask(void *argument);
 static void StartLvglTask(void *argument);      /* LVGL 单任务（非线程安全，只能一个任务碰它） */
+static void StartTouchTask(void *argument);    
 /* USER CODE END FunctionPrototypes */
 
 void StartDefaultTask(void *argument);
@@ -138,6 +142,7 @@ void MX_FREERTOS_Init(void) {
 
   /* USER CODE BEGIN RTOS_SEMAPHORES */
   /* add semaphores, ... */
+  cst816t_handler_init();  
   /* USER CODE END RTOS_SEMAPHORES */
 
   /* USER CODE BEGIN RTOS_TIMERS */
@@ -202,12 +207,22 @@ void MX_FREERTOS_Init(void) {
      栈给 512 word（2 KB）：LVGL 里控件创建/绘图有较深的调用链。 */
   BaseType_t ret5 = xTaskCreate(StartLvglTask,
                                "LvglTask",
-                               512,
+                               1024,
                                NULL,
                                tskIDLE_PRIORITY + 2,
                                &lvglTaskHandle);
    if (ret5 != pdPASS) {
     SEGGER_RTT_printf(0, "[ERR] LvglTask create failed, ret5=%d\r\n", (int)ret5);
+  }
+
+  BaseType_t ret6 = xTaskCreate(StartTouchTask,
+                               "TouchTask",
+                               128,
+                               NULL,
+                               tskIDLE_PRIORITY + 1,
+                               &touchTaskHandle);
+   if (ret6 != pdPASS) {
+    SEGGER_RTT_printf(0, "[ERR] TouchTask create failed, ret6=%d\r\n", (int)ret6);
   }
   /* USER CODE END RTOS_THREADS */
 
@@ -453,10 +468,20 @@ static void StartLvglTask(void *argument)
 
     lv_init();                    /* ① LVGL 内核初始化（必须先于一切 lv_* 调用） */
     lv_port_disp_init();          /* ② 注册显示设备：屏幕尺寸 + flush 回调 + 缓冲 */
+    lv_port_indev_init();         /* ②b 注册输入设备：触摸（read_cb 只搬快照，零 I2C） */
 
     /* ③ 界面交给 GuiGuider：setup_ui 建屏幕/控件并 lv_scr_load 切过去
           —— 手写的 label 全部删除，界面定义在 GUI_Guider/setup_scr_screen.c */
-    setup_ui(&guider_ui);
+    setup_ui(&guider_ui);         /* 建第 1 页并加载 */
+
+    /* ★ 两页常驻（2026-11-25）：
+       GuiGuider 默认把 *_del 设成 true，导致【每次切页都在事件回调里重建整页】
+       —— 后果：栈峰值过高（曾 FATAL STACK OVERFLOW）+ 堆反复分配（按多了会白屏）。
+       这里预建第 2 页并把两个标记清掉，切页只做 lv_scr_load_anim，不再重建。 */
+    setup_scr_screen_1(&guider_ui);
+    guider_ui.screen_del   = false;
+    guider_ui.screen_1_del = false;
+    lv_scr_load(guider_ui.screen);
 
     /* ④ 时间格：挂在 LVGL 自己的定时器上，1 s 一次。
          为什么不用 for(;;){osDelay(1000); 改 label}：那会把 lv_timer_handler()
@@ -499,22 +524,6 @@ static void StartLvglTask(void *argument)
                                       (int)s_mpu_ctx.raw.ax,
                                       (int)s_mpu_ctx.raw.ay,
                                       (int)s_mpu_ctx.raw.az);
-                {   /* 触摸 bit-bang 自证结果：启动期打印会丢，这里**只打一次**，稳 */
-                    static uint8_t shown = 0U;
-                    if ((shown < 3U) && (g_bb_done != 0U)) {
-                        shown++;
-                        SEGGER_RTT_printf(0, "[DIAG] matrix A=%u(0x%02X) B=%u(0x%02X) C=%u(0x%02X) D=%u E=%u | bbW=%u reg=%u rd=%u id=0x%02X | wr/rd/val %u,%u,0x%02X\r\n",
-                                          (unsigned)g_mx_dev[0], (unsigned)g_mx_first[0],
-                                          (unsigned)g_mx_dev[1], (unsigned)g_mx_first[1],
-                                          (unsigned)g_mx_dev[2], (unsigned)g_mx_first[2],
-                                          (unsigned)g_mx_dev[3], (unsigned)g_mx_dev[4],
-                                          (unsigned)g_br_aw, (unsigned)g_br_ar, (unsigned)g_br_arr, (unsigned)g_br_id,
-                                          (unsigned)g_wr_ok[0], (unsigned)g_rd_ok[0], (unsigned)g_rd_val[0]);
-                        SEGGER_RTT_printf(0, "[BB-SUMMARY] idle SCL=%u SDA=%u devices=%u first=0x%02X\r\n",
-                                          (unsigned)g_bb_idle_scl, (unsigned)g_bb_idle_sda,
-                                          (unsigned)g_bb_devices, (unsigned)g_bb_first_id);
-                    }
-                }
                 SEGGER_RTT_printf(0, "[MPU] ax=%d ay=%d az=%d  |  g=%d,%d,%d x1e3\r\n",
                                   (int)s_mpu_ctx.raw.ax, (int)s_mpu_ctx.raw.ay, (int)s_mpu_ctx.raw.az,
                                   (int)(s_mpu_ctx.conv.ax_g * 1000.0f),
@@ -525,6 +534,19 @@ static void StartLvglTask(void *argument)
 
         osDelay(5);               /* 5 ms 一轮：太小空转浪费 CPU，太大动画卡 */
     }
+}
+
+void StartTouchTask(void *argument)
+{
+  (void)argument;
+
+  for(;;)
+  {
+    /* 等中断敲门；100 ms 超时 = 兜底，防止漏中断后永久失效 */
+    if(cst816t_wait_event(100)){
+      cst816t_poll_update();
+    }
+  }
 }
 
 /* USER CODE END Application */

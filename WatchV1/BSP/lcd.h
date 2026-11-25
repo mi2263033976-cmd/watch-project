@@ -12,9 +12,9 @@
 
 /* ---- 屏幕尺寸与显存偏移 ---- */
 #define LCD_WIDTH     240
-#define LCD_HEIGHT    284     /* P183B001-CTP：240x284（官方规格书） */
+#define LCD_HEIGHT    280     /* 实物为 240x280（用户确认） */
 #define LCD_X_OFFSET  0
-#define LCD_Y_OFFSET  18     /* (320-284)/2 = 18 */
+#define LCD_Y_OFFSET  20     /* 240x280 屏：GRAM 320 行，可见区从第 20 行开始 */
 
 /* ---- RGB565 常用色 ---- */
 #define LCD_BLACK   0x0000

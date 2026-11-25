@@ -1,10 +1,10 @@
-/**
+﻿/**
   ******************************************************************************
   * @file    lcd.c
   * @brief   1.69" P169H002 (ST7789, 240x280, SPI) 最小驱动 —— W1 探路版
   * @note    ★ 本文件与教学资源 Bsp/Disp/ST7789 的写法保持一致：
   *          - COLMOD = 0x55（16bit RGB565）
-  *          - MADCTL = 0xC0（MX|MY|RGB）
+  *          - MADCTL = 0x00（不镜像；0xC0 = MX|MY 是 180° 翻转）
   *          - 每次传输都包 CS（拉低→发→拉高），不常低
   *          - 偏移 X=0 / Y=20（对应 240x280 + ROTATION 0）
   *          - SPI Mode 3（CPOL=High, CPHA=2Edge）
@@ -51,21 +51,21 @@ static void LCD_SetWindow_NoCs(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y
     y0 = (uint16_t)(y0 + LCD_Y_OFFSET);  y1 = (uint16_t)(y1 + LCD_Y_OFFSET);
 
     DC_CMD();
-    p[0] = 0x2A; HAL_SPI_Transmit(&hspi1, p, 1, 100);          /* CASET */
+    p[0] = 0x2A; HAL_SPI_Transmit(&hspi1, p, 1, 100);          /* CASET 定列范围 x0..x1*/
     DC_DATA();
     p[0] = (uint8_t)(x0 >> 8); p[1] = (uint8_t)x0;
     p[2] = (uint8_t)(x1 >> 8); p[3] = (uint8_t)x1;
     HAL_SPI_Transmit(&hspi1, p, 4, 1000);
 
     DC_CMD();
-    p[0] = 0x2B; HAL_SPI_Transmit(&hspi1, p, 1, 100);          /* RASET */
+    p[0] = 0x2B; HAL_SPI_Transmit(&hspi1, p, 1, 100);          /* RASET 定行范围 y0..y1 */
     DC_DATA();
     p[0] = (uint8_t)(y0 >> 8); p[1] = (uint8_t)y0;
     p[2] = (uint8_t)(y1 >> 8); p[3] = (uint8_t)y1;
     HAL_SPI_Transmit(&hspi1, p, 4, 1000);
 
     DC_CMD();
-    p[0] = 0x2C; HAL_SPI_Transmit(&hspi1, p, 1, 100);          /* RAMWR */
+    p[0] = 0x2C; HAL_SPI_Transmit(&hspi1, p, 1, 100);          /* RAMWR 开始灌像素，指针从 (x0,y0) 开始*/
     DC_DATA();                                                 /* 之后紧跟像素数据 */
 }
 
@@ -95,7 +95,7 @@ void LCD_Init(void)
     d5[0]=0x0C; d5[1]=0x0C; d5[2]=0x00; d5[3]=0x33; d5[4]=0x33;
     LCD_WriteCmd(0xB2); LCD_WriteData(d5, 5);                 /* PORCTRL */
 
-    d1[0] = 0xC0; LCD_WriteCmd(0x36); LCD_WriteData(d1, 1);   /* MADCTL: MX|MY|RGB */
+    d1[0] = 0x00; LCD_WriteCmd(0x36); LCD_WriteData(d1, 1);   /* MADCTL: 0x00 = 不镜像（原 0xC0=MX|MY 是 180° 翻转，导致触摸与显示错位） */
 
     d1[0]=0x35; LCD_WriteCmd(0xB7); LCD_WriteData(d1, 1);     /* GCTRL   */
     d1[0]=0x19; LCD_WriteCmd(0xBB); LCD_WriteData(d1, 1);     /* VCOMS   */
