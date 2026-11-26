@@ -277,9 +277,25 @@ static dev_result_t MpuAdapterRead(void *ctx)
 }
 
 /* ── 设备表：加器件就加一行 ────────────────────────────────────────── */
+/* 验收④ 测试开关：1 = 让 mpu6050 永远失败（模拟器件离线），用于验证屏上"故障标识"。
+   ⚠️ 正式运行必须为 0（2026-11-26 实测过 =1 时屏上出现红色 !FAIL 且计数递增）。 */
+#define W9_FAKE_FAIL  0
+
+#if W9_FAKE_FAIL
+static dev_result_t MpuAdapterRead_Fake(void *ctx)
+{
+  (void)ctx;
+  return DEV_ERR;              /* 永远失败 ⇒ fail_cnt 一路涨 */
+}
+#endif
+
 static dev_item_t s_dev_table[] = {
     /* name        period_ms   next_due   fail_cnt      read             ctx        */
+#if W9_FAKE_FAIL
+    {  "mpu6050",   20,         0,         0,          MpuAdapterRead_Fake, &s_mpu_ctx  },
+#else
     {  "mpu6050",   20,         0,         0,          MpuAdapterRead,  &s_mpu_ctx  },
+#endif
 };
 
 //s_dev_table 的设备项数，由表总字节数除以单个表项字节数自动得出
@@ -520,6 +536,18 @@ static void StartLvglTask(void *argument)
             uint32_t now = HAL_GetTick();
             if ((now - mpu_dump) >= 1000U) {
                 mpu_dump = now;
+                /* 验收④：传感器离线 ⇒ 屏上出现故障标识（红字 "!FAIL n"） */
+                {
+                    uint16_t f_mpu = 0U;
+                    if (SensorFailCount("mpu6050", &f_mpu) && (f_mpu > 0U)) {
+                        lv_label_set_text_fmt(guider_ui.screen_label_2, "!FAIL %u", (unsigned)f_mpu);
+                        lv_obj_set_style_text_color(guider_ui.screen_label_2, lv_color_hex(0xFF0000),
+                                                    LV_PART_MAIN | LV_STATE_DEFAULT);
+                        goto mpu_label_done;
+                    }
+                    lv_obj_set_style_text_color(guider_ui.screen_label_2, lv_color_hex(0x2F35DA),
+                                                LV_PART_MAIN | LV_STATE_DEFAULT);
+                }
                 lv_label_set_text_fmt(guider_ui.screen_label_2, "A %d,%d,%d",
                                       (int)s_mpu_ctx.raw.ax,
                                       (int)s_mpu_ctx.raw.ay,
@@ -529,6 +557,7 @@ static void StartLvglTask(void *argument)
                                   (int)(s_mpu_ctx.conv.ax_g * 1000.0f),
                                   (int)(s_mpu_ctx.conv.ay_g * 1000.0f),
                                   (int)(s_mpu_ctx.conv.az_g * 1000.0f));
+            mpu_label_done: ;
             }
         }
 
