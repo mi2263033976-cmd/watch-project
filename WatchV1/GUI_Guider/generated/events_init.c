@@ -35,7 +35,7 @@ static void screen_btn_1_event_handler (lv_event_t *e)
     switch (code) {
     case LV_EVENT_CLICKED:
     {
-        lv_scr_load(guider_ui.screen_1);   /* ★ 无动画切页：动画被打断会让屏坐标歪掉 ⇒ 白屏 */
+        lv_scr_load(guider_ui.screen_1);   /* ★ 无动画切页 */
         break;
     }
     default:
@@ -55,7 +55,7 @@ static void screen_1_btn_1_event_handler (lv_event_t *e)
     switch (code) {
     case LV_EVENT_CLICKED:
     {
-        lv_scr_load(guider_ui.screen);     /* ★ 同上 */
+        lv_scr_load(guider_ui.screen);     /* ★ 无动画切页 */
         break;
     }
     default:

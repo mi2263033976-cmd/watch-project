@@ -63,7 +63,6 @@ LV_IMG_DECLARE(_LEBRON_JAMES_alpha_140x140);
 
 LV_FONT_DECLARE(lv_font_SourceHanSerifSC_Regular_24)
 LV_FONT_DECLARE(lv_font_SourceHanSerifSC_Regular_16)
-LV_FONT_DECLARE(lv_font_montserratMedium_16)
 
 
 #ifdef __cplusplus
