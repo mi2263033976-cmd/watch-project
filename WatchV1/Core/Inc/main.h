@@ -68,6 +68,14 @@ void Error_Handler(void);
 #define TP_INT_EXTI_IRQn EXTI2_IRQn
 #define LCD_RST_Pin GPIO_PIN_10
 #define LCD_RST_GPIO_Port GPIOB
+#define W25Q64_CS_Pin GPIO_PIN_12
+#define W25Q64_CS_GPIO_Port GPIOB
+#define W25Q64_SLK_Pin GPIO_PIN_13
+#define W25Q64_SLK_GPIO_Port GPIOB
+#define W25Q64_DO_Pin GPIO_PIN_14
+#define W25Q64_DO_GPIO_Port GPIOB
+#define W25Q64_DI_Pin GPIO_PIN_15
+#define W25Q64_DI_GPIO_Port GPIOB
 #define TP_RST_Pin GPIO_PIN_15
 #define TP_RST_GPIO_Port GPIOA
 #define SCL_Pin GPIO_PIN_6

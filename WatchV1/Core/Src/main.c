@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include "lcd.h"
 #include "cst816t.h"   /* CST816T 触摸（I2C3） */
+#include "w25q64.h"    /* W25Q64 SPI NOR Flash */
 #include "aht21.h"
 #include "soft_i2c.h"
 #include "aht21_handler.h"
@@ -152,6 +153,7 @@ int main(void)
   MX_USART1_UART_Init();
   MX_SPI1_Init();
   MX_I2C3_Init();
+  MX_SPI2_Init();
   /* USER CODE BEGIN 2 */
   i2c_gpio_init();         /* ⚠️ 必须留在 USER CODE 区：把 PB7/PB8  覆盖成开漏（放生成区会被 CubeMX 删掉） */
 
@@ -203,6 +205,13 @@ int main(void)
   SEGGER_RTT_printf(0, "LCD init done\r\n");
 
   LCD_Backlight(1);                                      /* ④ 背光开启 */
+
+  /* ⑥ W25Q64 上电自检（第 2 步：读 JEDEC ID，期望 0xEF4017） */
+  {
+    w25q64_err_t w_ret = w25q64_init();
+    SEGGER_RTT_printf(0, "[W25Q] init ret=%d\r\n", (int)w_ret);
+    if (w_ret == W25Q64_OK) { w25q64_selftest(); }   /* 擦/写/读回比对 + AND 演示 */
+  }
 
   /* ⑤ 触摸初始化（第一段验收：只要 RTT 打出 init OK 就说明 I2C3 + 复位 + 配置都通）
      依据：CST816T 驱动文档 P2（ChipID 0xB5）/ P6（复位时序）/ P10（0xFA 模式、0xFE 禁自动睡眠） */
