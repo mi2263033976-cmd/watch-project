@@ -7,6 +7,7 @@
 #include "w25q64.h"
 #include "spi.h"          /* hspi2 */
 #include "SEGGER_RTT.h"
+#include <string.h>
 
 /* ═════════════════════════ 地基（已实现，直接用） ═════════════════════════ */
 
@@ -295,11 +296,67 @@ void w25q64_selftest(void)
                           ((rc == W25Q64_OK) && (bad6 == 0U)) ? "OK" : "FAIL");
     }
 
+    /* ⑦ update 空白段（同扇区改空白处，不许擦掉邻居） */
+    {
+        static uint8_t a[512];
+        static uint8_t b[16];
+        static uint8_t c[16];
+        static uint8_t r[512];
+        uint16_t k;
+        uint16_t bad7 = 0U;
+        uint16_t bad8 = 0U;
+        uint16_t bad9 = 0U;
+
+        for (k = 0U; k < 512U; k++) { a[k] = (uint8_t)(k * 3U + 0x11U); }
+        for (k = 0U; k < 16U;  k++) { b[k] = (uint8_t)(0xF0U + k); }
+        for (k = 0U; k < 16U;  k++) { c[k] = (uint8_t)(0x20U + k); }
+
+        rc = w25q64_sector_erase(0x1000UL);
+        if (rc == W25Q64_OK) { rc = w25q64_write(0x1000UL, a, 512U); }
+        if (rc == W25Q64_OK) { rc = w25q64_update(0x1800UL, b, 16U); }  /* 同扇区空白段 */
+        SEGGER_RTT_printf(0, "[T7] update blank: %s\r\n", (rc == W25Q64_OK) ? "OK" : "FAIL");
+
+        if (rc == W25Q64_OK) {
+            rc = w25q64_read(0x1000UL, r, 512U);
+            for (k = 0U; k < 512U; k++) { if (r[k] != a[k]) { bad7++; } }
+        }
+        SEGGER_RTT_printf(0, "[T7] neighbor    : diff=%u/512 %s\r\n",
+                          (unsigned)bad7, ((rc == W25Q64_OK) && (bad7 == 0U)) ? "OK" : "FAIL");
+
+        /* ⑧ update 非空白段（走 RMW：读 4KB → 改 → 擦 → 写回） */
+        if (rc == W25Q64_OK) {
+            rc = w25q64_read(0x1800UL, r, 16U);
+            for (k = 0U; k < 16U; k++) { if (r[k] != b[k]) { bad8++; } }
+        }
+        SEGGER_RTT_printf(0, "[T8] blank write : diff=%u/16 %s\r\n",
+                          (unsigned)bad8, ((rc == W25Q64_OK) && (bad8 == 0U)) ? "OK" : "FAIL");
+
+        if (rc == W25Q64_OK) { rc = w25q64_update(0x1080UL, c, 16U); }  /* 非空白段 */
+        if (rc == W25Q64_OK) { rc = w25q64_read(0x1000UL, r, 512U); }
+        for (k = 0U; (rc == W25Q64_OK) && (k < 512U); k++) {
+            uint8_t want = ((k >= 0x80U) && (k < 0x90U)) ? c[k - 0x80U] : a[k];
+            if (r[k] != want) { bad9++; }
+        }
+        SEGGER_RTT_printf(0, "[T9] rmw 16B     : diff=%u/512 %s\r\n",
+                          (unsigned)bad9, ((rc == W25Q64_OK) && (bad9 == 0U)) ? "OK" : "FAIL");
+
+        /* ⑨ RMW 擦过整扇区后，之前写的空白段数据必须还在 */
+        if (rc == W25Q64_OK) { rc = w25q64_read(0x1800UL, r, 16U); }
+        {
+            uint16_t bad10 = 0U;
+            for (k = 0U; (rc == W25Q64_OK) && (k < 16U); k++) {
+                if (r[k] != b[k]) { bad10++; }
+            }
+            SEGGER_RTT_printf(0, "[T10] kept b     : diff=%u/16 %s\r\n",
+                              (unsigned)bad10, ((rc == W25Q64_OK) && (bad10 == 0U)) ? "OK" : "FAIL");
+        }
+    }
+
     SEGGER_RTT_printf(0, "[W25Q] selftest done, busy=%u\r\n",
                       (unsigned)w25q64_is_busy());
 }
 
-/* ═════════════════════════ 步骤 6（已完成） ═════════════════════════ */
+
 /* 通用写入：自动按页拆分，可跨页 / 跨扇区；不做擦除，调用方负责 */
 w25q64_err_t w25q64_write(uint32_t addr, const uint8_t *data, uint16_t len)
 {
@@ -337,6 +394,60 @@ w25q64_err_t w25q64_write(uint32_t addr, const uint8_t *data, uint16_t len)
 
     return rc;
 }
+
+w25q64_err_t w25q64_update(uint32_t addr, const uint8_t *data, uint16_t len)
+{
+    static uint8_t buf[W25Q64_SECTOR_SIZE];     /* 4 KB 扇区副本，必须 static */
+    w25q64_err_t rc = W25Q64_OK;
+    uint32_t sector_base;
+    uint32_t room;
+    uint16_t seg;
+    uint16_t i;
+    uint8_t  all_ff;
+
+    if ((data == NULL) || (len == 0U)) {
+        return W25Q64_ERR_PARAM;
+    }
+    if ((addr >= W25Q64_TOTAL_SIZE) || ((uint32_t)len > (W25Q64_TOTAL_SIZE - addr))) {
+        return W25Q64_ERR_PARAM;
+    }
+
+    while (len > 0U) {
+        sector_base = addr & ~(W25Q64_SECTOR_SIZE - 1U);        /* 每轮重算 */
+        room = (sector_base + W25Q64_SECTOR_SIZE) - addr;       /* 本扇区还能写多少 */
+        seg = (uint16_t)((room < len) ? room : len);
+
+        rc = w25q64_read(addr, buf, seg);                       /* 先读这一段 */
+        if (rc != W25Q64_OK) { return rc; }
+
+        all_ff = 1U;                                            /* 每轮重置 */
+        for (i = 0U; i < seg; i++) {
+            if (buf[i] != 0xFFU) { all_ff = 0U; break; }
+        }
+
+        if (all_ff) {
+            rc = w25q64_write(addr, data, seg);                 /* 空白段直接写 */
+            if (rc != W25Q64_OK) { return rc; }
+        } else {
+            rc = w25q64_read(sector_base, buf, W25Q64_SECTOR_SIZE);
+            if (rc != W25Q64_OK) { return rc; }
+
+            memcpy(buf + (addr - sector_base), data, seg);      /* 偏移每轮重算 */
+
+            rc = w25q64_sector_erase(sector_base);
+            if (rc != W25Q64_OK) { return rc; }                 /* 擦失败就别写 */
+
+            rc = w25q64_write(sector_base, buf, W25Q64_SECTOR_SIZE);
+            if (rc != W25Q64_OK) { return rc; }
+        }
+
+        addr += seg; data += seg; len -= seg;
+    }
+
+    return rc;
+}    
+
+
 
 /* ═════════════════════════ 已实现：初始化 ═════════════════════════ */
 w25q64_err_t w25q64_init(void)

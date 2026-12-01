@@ -57,6 +57,6 @@ w25q64_err_t w25q64_page_program(uint32_t addr, const uint8_t *data, uint16_t le
 void         w25q64_selftest(void);
 
 /* ══════════ 待你实现 ══════════ */
-w25q64_err_t w25q64_write(uint32_t addr, const uint8_t *data, uint16_t len); /* 步骤6 自动拆页 */
-
+w25q64_err_t w25q64_write(uint32_t addr, const uint8_t *data, uint16_t len); /* 自动拆页 */
+w25q64_err_t w25q64_update(uint32_t addr, const uint8_t *data, uint16_t len);/* 读-改-写，自动拆页 */
 #endif /* __W25Q64_H */
