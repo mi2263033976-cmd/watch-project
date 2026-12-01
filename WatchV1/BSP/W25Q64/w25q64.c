@@ -1,0 +1,358 @@
+/**
+  ******************************************************************************
+  * @file    w25q64.c
+  * @brief   W25Q64 驱动 —— 地基部分已实现，5 个核心函数留给你填（见每个 TODO）
+  ******************************************************************************
+  */
+#include "w25q64.h"
+#include "spi.h"          /* hspi2 */
+#include "SEGGER_RTT.h"
+
+/* ═════════════════════════ 地基（已实现，直接用） ═════════════════════════ */
+
+/* CS 低有效：拉低 = 选中，拉高 = 结束 */
+#define CS_LOW()   HAL_GPIO_WritePin(W25Q64_CS_GPIO_Port, W25Q64_CS_Pin, GPIO_PIN_RESET)
+#define CS_HIGH()  HAL_GPIO_WritePin(W25Q64_CS_GPIO_Port, W25Q64_CS_Pin, GPIO_PIN_SET)
+
+/* 发 len 字节，同时收回 len 字节（SPI 全双工：不发就不收） */
+static w25q64_err_t spi_txrx(const uint8_t *tx, uint8_t *rx, uint16_t len)
+{
+    if (HAL_SPI_TransmitReceive(&hspi2, (uint8_t *)tx, rx, len, 100) != HAL_OK) {
+        return W25Q64_ERR_SPI;
+    }
+    return W25Q64_OK;
+}
+
+/* 只发不收（回收的字节丢掉） */
+static w25q64_err_t spi_send(const uint8_t *tx, uint16_t len)
+{
+    if (HAL_SPI_Transmit(&hspi2, (uint8_t *)tx, len, 100) != HAL_OK) {
+        return W25Q64_ERR_SPI;
+    }
+    return W25Q64_OK;
+}
+
+/* 命令 + 24 位地址 一次发出（调用前 CS 必须已拉低）
+   帧格式：[cmd][A23..A16][A15..A8][A7..A0] */
+static w25q64_err_t cmd_addr24(uint8_t cmd, uint32_t addr)
+{
+    uint8_t b[4];
+
+    b[0] = cmd;
+    b[1] = (uint8_t)(addr >> 16);
+    b[2] = (uint8_t)(addr >> 8);
+    b[3] = (uint8_t)addr;
+    return spi_send(b, 4);
+}
+
+/* 写使能：每次"擦/写"之前都必须发一次，否则命令被芯片忽略（内部 WEL 位） */
+static w25q64_err_t write_enable(void)
+{
+    uint8_t cmd = W25Q_CMD_WRITE_ENABLE;
+    w25q64_err_t rc;
+
+    CS_LOW();
+    rc = spi_send(&cmd, 1);
+    CS_HIGH();
+    return rc;
+}
+
+/* 等 BUSY 清零；超时返回错误 */
+static w25q64_err_t wait_busy(uint32_t timeout_ms)
+{
+    uint32_t t0 = HAL_GetTick();
+
+    while (w25q64_is_busy()) {
+        if ((HAL_GetTick() - t0) > timeout_ms) {
+            return W25Q64_ERR_TIMEOUT;
+        }
+    }
+    return W25Q64_OK;
+}
+
+/* 读状态寄存器 1 的 bit0（已实现，等你实现步骤2后可复用） */
+uint8_t w25q64_is_busy(void)
+{
+    uint8_t cmd = W25Q_CMD_READ_STATUS1;
+    uint8_t st  = 0U;
+    uint8_t dummy = 0xFFU;
+
+    CS_LOW();
+    (void)spi_send(&cmd, 1);
+    (void)spi_txrx(&dummy, &st, 1);
+    CS_HIGH();
+
+    return (uint8_t)(st & 0x01U);
+}
+
+
+uint32_t w25q64_read_jedec_id(void)
+{
+    uint8_t cmd = W25Q_CMD_JEDEC_ID;
+    uint8_t id[3] = {0U, 0U, 0U};
+    CS_LOW();
+    do {
+        if(W25Q64_OK != spi_send(&cmd,1)) {
+            break;
+        }                               
+        if(W25Q64_OK != spi_txrx((const uint8_t *)"\xFF\xFF\xFF",id,3))  {
+            break;
+        }
+    } while (0);
+    CS_HIGH();
+    return ((uint32_t)id[0] << 16)
+            | ((uint32_t)id[1] << 8) 
+            | (uint32_t)id[2];  
+
+}
+
+w25q64_err_t w25q64_read(uint32_t addr, uint8_t *buf, uint16_t len)
+{
+    w25q64_err_t rc = W25Q64_OK;
+    uint8_t dummy = 0xFFU;            /* 读的时候必须"发哑字节顶时钟" */
+    uint16_t i;
+
+    /* ① 参数检查放在 CS 之前：参数错根本不用碰总线 */
+    if ((buf == NULL) || (len == 0U)) {
+        return W25Q64_ERR_PARAM;
+    }
+    if ((addr >= W25Q64_TOTAL_SIZE) || ((uint32_t)len > (W25Q64_TOTAL_SIZE - addr))) {
+        return W25Q64_ERR_PARAM;
+    }
+
+    CS_LOW();
+    do {
+        /* ② 命令 + 24 位地址：必须在 CS 已拉低之后发 */
+        rc = cmd_addr24(W25Q_CMD_READ_DATA, addr);
+        if (rc != W25Q64_OK) { break; }
+
+        /* ③ 逐字节收（发 1 收 1）。生产可用成批收发提速，先保证正确 */
+        for (i = 0U; i < len; i++) {
+            rc = spi_txrx(&dummy, &buf[i], 1U);
+            if (rc != W25Q64_OK) { break; }
+        }
+
+        /* ④ for 里失败要跳出 do/while，别带着错继续 */
+        if (rc != W25Q64_OK) { break; }
+    } while (0);
+
+    CS_HIGH();                        /* 单一出口：CS 一定被拉高 */
+    return rc;
+}
+
+w25q64_err_t w25q64_sector_erase(uint32_t addr)
+{
+    /* 擦除 addr 所在的 4 KB 扇区（0x20）；判据 = 擦完读回全 0xFF */
+    w25q64_err_t rc = W25Q64_OK;
+
+    /* ① 越界检查：8 MB 外没有存储单元，早退好过让芯片静默处理 */
+    if (addr >= W25Q64_TOTAL_SIZE) {
+        return W25Q64_ERR_PARAM;
+    }
+
+    /* ② 向下对齐 4 KB：芯片只用 bit23..bit12 选扇区，低 12 位丢弃 */
+    addr &= ~(W25Q64_SECTOR_SIZE - 1U);
+
+    /* ③ 写使能：0x06 必须单独一次 CS，否则 0x20 被忽略且不报错 */
+    rc = write_enable();
+    if (rc != W25Q64_OK) {
+        return rc;
+    }
+
+    /* ④ 发命令：0x20 只是下指令，芯片立即返回，擦除在 CS 拉高后才开始 */
+    CS_LOW();
+    rc = cmd_addr24(W25Q_CMD_SECTOR_ERASE, addr);
+    CS_HIGH();
+
+    if (rc != W25Q64_OK) {
+        return rc;
+    }
+
+    /* ⑤ 等擦除完成：典型 45 ms、最大 400 ms，超时必须原样传出 */
+    return wait_busy(500);
+}
+
+w25q64_err_t w25q64_page_program(uint32_t addr, const uint8_t *data, uint16_t len)
+{
+    w25q64_err_t rc = W25Q64_OK;
+
+    /* ① 三道检查：长度 / 跨页 / 越界，任一不过都不碰总线 */
+    if ((data == NULL) || (len == 0U) || (len > W25Q64_PAGE_SIZE)) {
+        return W25Q64_ERR_PARAM;
+    }
+    if (((addr & 0xFFU) + len) > W25Q64_PAGE_SIZE) {
+        return W25Q64_ERR_PARAM;
+    }
+    if ((addr >= W25Q64_TOTAL_SIZE) || ((uint32_t)len > (W25Q64_TOTAL_SIZE - addr))) {
+        return W25Q64_ERR_PARAM;
+    }
+
+    /* ② 写使能：0x02 前必须 WEL=1，同擦除 */
+    rc = write_enable();
+    if (rc != W25Q64_OK) {
+        return rc;
+    }
+
+    /* ③ 命令 + 地址；失败就别发数据了 */
+    CS_LOW();
+    rc = cmd_addr24(W25Q_CMD_PAGE_PROGRAM, addr);
+    if (rc == W25Q64_OK) {
+        rc = spi_send(data, len);   /* 一次发完，SPI 是流式的 */
+    }
+    CS_HIGH();
+
+    if (rc != W25Q64_OK) {
+        return rc;
+    }
+
+    /* ④ 等写完：典型 0.7 ms、最大 3 ms，超时照传 */
+    return wait_busy(100);
+}
+
+void w25q64_selftest(void)
+{
+    static uint8_t wr[W25Q64_PAGE_SIZE];    /* 写图案，static 避免占栈 */
+    static uint8_t rd[W25Q64_PAGE_SIZE];    /* 读回比对 */
+    const uint32_t addr = 0x000000UL;       /* 固定用 0 号扇区 */
+    w25q64_err_t rc;
+    uint16_t i;
+    uint16_t bad = 0U;
+    uint16_t mismatch = 0U;
+
+    /* ① 擦扇区 0 */
+    rc = w25q64_sector_erase(addr);
+    SEGGER_RTT_printf(0, "[T1] erase      : %s\r\n", (rc == W25Q64_OK) ? "OK" : "FAIL");
+    if (rc != W25Q64_OK) { return; }        /* 擦不掉，后面全是白跑 */
+
+    /* ② 读回 256 B，数不是 0xFF 的字节 */
+    rc = w25q64_read(addr, rd, W25Q64_PAGE_SIZE);
+    if (rc != W25Q64_OK) {
+        SEGGER_RTT_printf(0, "[T2] read       : FAIL (rc=%d)\r\n", (int)rc);
+        return;
+    }
+    for (i = 0U; i < W25Q64_PAGE_SIZE; i++) {
+        if (rd[i] != 0xFFU) { bad++; }
+    }
+    SEGGER_RTT_printf(0, "[T2] erased=FF  : non-FF=%u/256 %s\r\n",
+                      (unsigned)bad, (bad == 0U) ? "OK" : "FAIL");
+    if (bad != 0U) { return; }
+
+    /* ③ 写 256 B 递增图案 0x00..0xFF */
+    for (i = 0U; i < W25Q64_PAGE_SIZE; i++) { wr[i] = (uint8_t)i; }
+    rc = w25q64_page_program(addr, wr, W25Q64_PAGE_SIZE);
+    SEGGER_RTT_printf(0, "[T3] program    : %s\r\n", (rc == W25Q64_OK) ? "OK" : "FAIL");
+    if (rc != W25Q64_OK) { return; }
+
+    /* ④ 读回逐字节比对 */
+    rc = w25q64_read(addr, rd, W25Q64_PAGE_SIZE);
+    if (rc != W25Q64_OK) {
+        SEGGER_RTT_printf(0, "[T4] read-back  : FAIL (rc=%d)\r\n", (int)rc);
+        return;
+    }
+    for (i = 0U; i < W25Q64_PAGE_SIZE; i++) {
+        if (rd[i] != wr[i]) { mismatch++; }
+    }
+    SEGGER_RTT_printf(0, "[T4] read-back  : mismatch=%u/256 %s\r\n",
+                      (unsigned)mismatch, (mismatch == 0U) ? "OK" : "FAIL");
+    if (mismatch != 0U) { return; }
+
+    /* ⑤ AND 语义：写 0x00 → 不擦直接写 0xFF → 应仍是 0x00 */
+    wr[0] = 0x00U;
+    (void)w25q64_page_program(addr, wr, 1U);
+    wr[0] = 0xFFU;
+    (void)w25q64_page_program(addr, wr, 1U);
+    rc = w25q64_read(addr, rd, 1U);
+    SEGGER_RTT_printf(0, "[T5] AND 0xFF   : read=0x%02X (expect 0x00) %s\r\n",
+                      (unsigned)rd[0],
+                      ((rc == W25Q64_OK) && (rd[0] == 0x00U)) ? "OK" : "FAIL");
+
+    /* ⑥ 通用写层：0x1080 起写 600 B（页不对齐 + 跨 3 页，单扇区内） */
+    {
+        static uint8_t big_wr[600];
+        static uint8_t big_rd[600];
+        const uint32_t base = 0x1080UL;
+        uint16_t k;
+        uint16_t bad6 = 0U;
+
+        for (k = 0U; k < 600U; k++) { big_wr[k] = (uint8_t)(k * 7U + 3U); }
+        rc = w25q64_sector_erase(0x1000UL);
+        if (rc == W25Q64_OK) { rc = w25q64_write(base, big_wr, 600U); }
+        SEGGER_RTT_printf(0, "[T6] write 600B : %s\r\n", (rc == W25Q64_OK) ? "OK" : "FAIL");
+        if (rc != W25Q64_OK) {
+            SEGGER_RTT_printf(0, "[W25Q] selftest done, busy=%u\r\n",
+                              (unsigned)w25q64_is_busy());
+            return;
+        }
+
+        rc = w25q64_read(base, big_rd, 600U);
+        if (rc == W25Q64_OK) {
+            for (k = 0U; k < 600U; k++) {
+                if (big_rd[k] != big_wr[k]) { bad6++; }
+            }
+        }
+        SEGGER_RTT_printf(0, "[T6] read-back  : mismatch=%u/600 %s\r\n",
+                          (unsigned)bad6,
+                          ((rc == W25Q64_OK) && (bad6 == 0U)) ? "OK" : "FAIL");
+    }
+
+    SEGGER_RTT_printf(0, "[W25Q] selftest done, busy=%u\r\n",
+                      (unsigned)w25q64_is_busy());
+}
+
+/* ═════════════════════════ 步骤 6（已完成） ═════════════════════════ */
+/* 通用写入：自动按页拆分，可跨页 / 跨扇区；不做擦除，调用方负责 */
+w25q64_err_t w25q64_write(uint32_t addr, const uint8_t *data, uint16_t len)
+{
+    /* 把 len 字节按页拆成若干段写下去，每段都不跨页
+     * 判据：从 0x1080 写 600 字节，读回逐字节一致
+     */
+    w25q64_err_t rc = W25Q64_OK;
+    uint16_t done = 0U;                 /* 缓冲侧：已搬走的字节数 */
+    uint16_t seg;                       /* 本轮这一段写多少 */
+    uint16_t seg_page;
+    uint16_t seg_buf;
+
+    /* ① 参数检查（地基，已给）：空指针 / 零长度 / 越界 */
+    if ((data == NULL) || (len == 0U)) {
+        return W25Q64_ERR_PARAM;
+    }
+    if ((addr >= W25Q64_TOTAL_SIZE) || ((uint32_t)len > (W25Q64_TOTAL_SIZE - addr))) {
+        return W25Q64_ERR_PARAM;
+    }
+
+    /* ② 主循环：每轮只写到本页页尾为止 */
+    while (done < len) {
+        seg_page = W25Q64_PAGE_SIZE - (addr & 0xFFU);   /* 本页还剩多少：恒 1~256 */
+        seg_buf  = len - done;                          /* 缓冲还剩多少：恒 ≥1 */
+        seg = (seg_page < seg_buf) ? seg_page : seg_buf;/* 两个上限取小，故 seg 必 ≥1 */
+
+        rc = w25q64_page_program(addr, data + done, seg);   /* flash 从 addr，缓冲从 data+done */
+        if (rc != W25Q64_OK) {
+            return rc;                  /* 一段失败就收手，别往错的地方写 */
+        }
+
+        done += seg;                    /* 缓冲侧游标前进 */
+        addr += seg;                    /* flash 侧游标前进；addr == 起始地址 + done 恒成立 */
+    }
+
+    return rc;
+}
+
+/* ═════════════════════════ 已实现：初始化 ═════════════════════════ */
+w25q64_err_t w25q64_init(void)
+{
+    uint32_t id;
+
+    CS_HIGH();
+    HAL_Delay(10);                 /* 上电稳定（tPUW 量级 5 ms） */
+
+    id = w25q64_read_jedec_id();
+    SEGGER_RTT_printf(0, "[W25Q] JEDEC ID = 0x%06X (expect 0xEF4017)\r\n", (unsigned)id);
+
+    if (id != W25Q64_JEDEC_ID) {
+        SEGGER_RTT_printf(0, "[W25Q] ID mismatch -> check wiring / CS / 3V3\r\n");
+        return W25Q64_ERR_ID;
+    }
+    SEGGER_RTT_printf(0, "[W25Q] init OK, busy=%u\r\n", (unsigned)w25q64_is_busy());
+    return W25Q64_OK;
+}
