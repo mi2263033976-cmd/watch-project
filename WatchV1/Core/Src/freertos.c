@@ -1,4 +1,4 @@
-﻿/* USER CODE BEGIN Header */
+/* USER CODE BEGIN Header */
 /**
   ******************************************************************************
   * File Name          : freertos.c
@@ -41,6 +41,7 @@
 #include "lv_port_indev.h"    /* 显示移植层：flush_cb / 注册显示设备 */
 #include "gui_guider.h"      /* GuiGuider 生成的界面（setup_ui / guider_ui） */
 #include "cst816t.h"        /* 触摸驱动（只为读 bit-bang 自证结果） */
+#include "ota.h"            /* M3-1：串口收固件 → 外部 Flash */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -435,6 +436,11 @@ static void StartRxTask(void *argument)
         if (r == FRAME_OK)    //收到一帧
         { 
           okn ++; total += len; 
+#if OTA_RECV_ENABLE
+          /* M3-1：把所有整帧当固件数据喂给 OTA（编译开关，默认 0 不影响统计） */
+          { w25q64_err_t _rc = ota_feed(out, len);
+            if (_rc != W25Q64_OK) { SEGGER_RTT_printf(0, "[OTA] feed err=%d\r\n", (int)_rc); } }
+#endif
           // SEGGER_RTT_printf(0, "  FRAME len=%u d0=%02X dlast=%02X\r\n",
           //             len, out[0], len ? out[len-1] : 0);
         } 
