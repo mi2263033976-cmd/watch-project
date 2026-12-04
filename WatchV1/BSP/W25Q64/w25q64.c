@@ -107,13 +107,38 @@ uint32_t w25q64_read_jedec_id(void)
 
 }
 
+/* ═════════════════════════ DMA 读（已完成） ═════════════════════════ */
+
+/* DMA 完成标志：中断置 1、任务等待；volatile 不能省 */
+static volatile uint8_t  s_dma_done;
+static volatile uint32_t s_dma_err;
+
+/* 正常传完 */
+void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
+{
+    if (hspi->Instance == SPI2) {
+        s_dma_done = 1U;
+    }
+}
+
+/* 传输出错：记真因并叫醒等待方，否则会被误判成超时 */
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
+{
+    if (hspi->Instance == SPI2) {
+        s_dma_err  = hspi->ErrorCode;
+        s_dma_done = 1U;
+    }
+}
+
 w25q64_err_t w25q64_read(uint32_t addr, uint8_t *buf, uint16_t len)
 {
+    /* 命令+地址照旧轮询发；数据段整段交给 DMA
+     * 判据：T2/T4/T6/T9/T10 全绿 + T11 ≥700 KB/s
+     */
     w25q64_err_t rc = W25Q64_OK;
-    uint8_t dummy = 0xFFU;            /* 读的时候必须"发哑字节顶时钟" */
-    uint16_t i;
+    uint32_t t0;
 
-    /* ① 参数检查放在 CS 之前：参数错根本不用碰总线 */
+    /* ① 参数检查放在 CS 之前：参数错不用碰总线 */
     if ((buf == NULL) || (len == 0U)) {
         return W25Q64_ERR_PARAM;
     }
@@ -123,18 +148,36 @@ w25q64_err_t w25q64_read(uint32_t addr, uint8_t *buf, uint16_t len)
 
     CS_LOW();
     do {
-        /* ② 命令 + 24 位地址：必须在 CS 已拉低之后发 */
+        /* ② 命令 + 24 位地址：必须在 CS 拉低之后发 */
         rc = cmd_addr24(W25Q_CMD_READ_DATA, addr);
         if (rc != W25Q64_OK) { break; }
 
-        /* ③ 逐字节收（发 1 收 1）。生产可用成批收发提速，先保证正确 */
-        for (i = 0U; i < len; i++) {
-            rc = spi_txrx(&dummy, &buf[i], 1U);
-            if (rc != W25Q64_OK) { break; }
+        /* ③ 清掉发命令期间残留的 RXNE/OVR，否则 DMA 把陈旧字节当第 1 个 ⇒ 整体错位 */
+        __HAL_SPI_CLEAR_OVRFLAG(&hspi2);
+
+        /* ④ 2 线全双工没有"只收"路径 ⇒ 只能 TransmitReceive，收发同缓冲 */
+        s_dma_done = 0U;
+        s_dma_err  = 0U;
+        if (HAL_OK != HAL_SPI_TransmitReceive_DMA(&hspi2, buf, buf, len)) {
+            rc = W25Q64_ERR_SPI;
+            break;
         }
 
-        /* ④ for 里失败要跳出 do/while，别带着错继续 */
-        if (rc != W25Q64_OK) { break; }
+        /* ⑤ 等完成，100 ms 上限（4 KB 理论只需 5.2 ms） */
+        t0 = HAL_GetTick();
+        while (s_dma_done == 0U) {
+            if ((HAL_GetTick() - t0) > 100U) {
+                (void)HAL_SPI_Abort(&hspi2);
+                rc = W25Q64_ERR_TIMEOUT;
+                break;
+            }
+        }
+
+        /* ⑥ 出错回调也会置完成位，必须再判一次，否则错误被当成成功 */
+        if (s_dma_err != 0U) {
+            rc = W25Q64_ERR_SPI;
+            break;
+        }
     } while (0);
 
     CS_HIGH();                        /* 单一出口：CS 一定被拉高 */
@@ -350,6 +393,25 @@ void w25q64_selftest(void)
             SEGGER_RTT_printf(0, "[T10] kept b     : diff=%u/16 %s\r\n",
                               (unsigned)bad10, ((rc == W25Q64_OK) && (bad10 == 0U)) ? "OK" : "FAIL");
         }
+    }
+
+    /* ⑪ 读吞吐实测：4 KB 连续读，DWT 周期计数（100 MHz ⇒ 1 µs = 100 拍） */
+    {
+        static uint8_t blk[4096];
+        uint32_t c0, c1, us;
+
+        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;   /* 重复开是幂等的，别处已开也无妨 */
+        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+        c0  = DWT->CYCCNT;
+        rc  = w25q64_read(0x1000UL, blk, 4096U);
+        c1  = DWT->CYCCNT;
+
+        us = (c1 - c0) / (SystemCoreClock / 1000000U);
+        SEGGER_RTT_printf(0, "[T11] read 4KB   : %u us, %u KB/s (DMA) %s\r\n",
+                          (unsigned)us,
+                          (us != 0U) ? (unsigned)(4096000U / us) : 0U,
+                          (rc == W25Q64_OK) ? "OK" : "FAIL");
     }
 
     SEGGER_RTT_printf(0, "[W25Q] selftest done, busy=%u\r\n",

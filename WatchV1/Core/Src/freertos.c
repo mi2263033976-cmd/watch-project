@@ -110,7 +110,7 @@ osThreadId_t defaultTaskHandle;
 const osThreadAttr_t defaultTask_attributes = {
   .name = "defaultTask",
   .stack_size = 128 * 4,
-  .priority = (osPriority_t) osPriorityNormal,
+  .priority = (osPriority_t) osPriorityIdle,   /* 占位任务给最低：CubeMX 重生成会冲回 Normal，每次都查 */
 };
 
 /* Private function prototypes -----------------------------------------------*/

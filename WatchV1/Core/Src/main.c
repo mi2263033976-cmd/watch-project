@@ -152,8 +152,8 @@ int main(void)
   MX_DMA_Init();
   MX_USART1_UART_Init();
   MX_SPI1_Init();
-  MX_SPI2_Init();                                        /* W25Q64 挂在 SPI2 */
   MX_I2C3_Init();
+  MX_SPI2_Init();
   /* USER CODE BEGIN 2 */
   i2c_gpio_init();         /* ⚠️ 必须留在 USER CODE 区：把 PB7/PB8  覆盖成开漏（放生成区会被 CubeMX 删掉） */
 
