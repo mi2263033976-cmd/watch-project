@@ -79,7 +79,31 @@ w25q64_err_t ota_feed(const uint8_t *data, uint16_t len)
     if (((uint32_t)len > (OTA_MAX_SIZE - s_total))) { return W25Q64_ERR_PARAM; }
 
     /* ── 下面这段你来写 ── */
+    while (len > 0)
+    {
+        uint16_t space = (uint16_t)(OTA_BLOCK_SIZE - s_fill);
+        uint16_t n = (len < space) ? len : space;
 
+        memcpy(&s_blk[s_fill],data,n);
+        s_crc_rx = crc16_update(s_crc_rx, data, n);
+
+        len     -= n;
+        s_total += n;
+        data    += n;
+        s_fill  += n;
+
+        if(s_fill == OTA_BLOCK_SIZE)
+        {
+            w25q64_err_t rc = flush_block();
+            if(rc != W25Q64_OK)
+            {
+                s_err = rc;
+                return s_err;
+            }
+            s_fill = 0U;
+            s_addr += OTA_BLOCK_SIZE;
+        }
+    }
     return s_err;
 }
 
@@ -98,8 +122,15 @@ void ota_finish(void)
         return;
     }
 
-    /* ① 尾块不足 1 KB 也要写出去（这里不再擦，flush_block 只处理满块） */
+    /* ① 尾块不足 1 KB 也要写出去；若它正好是一个新扇区的开头，得先擦 */
     if (s_fill > 0U) {
+        if ((s_addr & (W25Q64_SECTOR_SIZE - 1U)) == 0U) {
+            rc = w25q64_sector_erase(s_addr);
+            if (rc != W25Q64_OK) {
+                SEGGER_RTT_printf(0, "[OTA] tail erase FAIL rc=%d\r\n", (int)rc);
+                return;
+            }
+        }
         rc = w25q64_write(s_addr, s_blk, s_fill);
         if (rc != W25Q64_OK) {
             SEGGER_RTT_printf(0, "[OTA] tail write FAIL rc=%d\r\n", (int)rc);

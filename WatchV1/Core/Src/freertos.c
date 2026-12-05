@@ -437,9 +437,14 @@ static void StartRxTask(void *argument)
         { 
           okn ++; total += len; 
 #if OTA_RECV_ENABLE
-          /* M3-1：把所有整帧当固件数据喂给 OTA（编译开关，默认 0 不影响统计） */
-          { w25q64_err_t _rc = ota_feed(out, len);
-            if (_rc != W25Q64_OK) { SEGGER_RTT_printf(0, "[OTA] feed err=%d\r\n", (int)_rc); } }
+          /* M3-1：LEN=0 的空帧 = 结束信号；其余整帧都是固件数据 */
+          if (len == 0U) {
+            ota_finish();
+            ota_reset();
+          } else {
+            w25q64_err_t _rc = ota_feed(out, len);
+            if (_rc != W25Q64_OK) { SEGGER_RTT_printf(0, "[OTA] feed err=%d\r\n", (int)_rc); }
+          }
 #endif
           // SEGGER_RTT_printf(0, "  FRAME len=%u d0=%02X dlast=%02X\r\n",
           //             len, out[0], len ? out[len-1] : 0);
@@ -452,10 +457,14 @@ static void StartRxTask(void *argument)
         { SEGGER_RTT_printf(0, "[W] poll guard!\r\n"); break; }
       }
       
-      /* 每次唤醒最多一行，避免 RTT 堵塞 */
+      /* 每次唤醒最多一行，避免 RTT 堵塞（OTA 接收期间静音，否则 RTT 1 KB 缓冲被冲爆，[OTA] 日志会丢） */
+#if !OTA_RECV_ENABLE
       if(prog || okn)     
       SEGGER_RTT_printf(0, "wake evt=%u prog=%u ok=%u total=%u\r\n",
                           (unsigned)evt, (unsigned)prog, (unsigned)okn, (unsigned)total);
+#else
+      (void)prog; (void)okn;
+#endif
       
       uint32_t now = xTaskGetTickCount();            /* 每秒一行总账 */
       if ((now - last_dump) >= pdMS_TO_TICKS(1000)) 

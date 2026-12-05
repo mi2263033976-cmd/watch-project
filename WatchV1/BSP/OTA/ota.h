@@ -19,7 +19,7 @@
 #define OTA_MAX_SIZE     (1024UL * 1024UL)      /* 第一版先卡 1 MB 上限 */
 
 /* 1 = 把所有串口整帧都当 OTA 数据（M3-1 验收用）；平时 0，不影响帧统计 */
-#define OTA_RECV_ENABLE  0
+#define OTA_RECV_ENABLE  1
 
 void         ota_reset(void);                        /* 开始一次接收：清游标 */
 w25q64_err_t ota_feed(const uint8_t *data, uint16_t len);  /* 喂一段数据 */

@@ -32,6 +32,7 @@
 #include "lcd.h"
 #include "cst816t.h"   /* CST816T 触摸（I2C3） */
 #include "w25q64.h"    /* W25Q64 SPI NOR Flash */
+#include "ota.h"       /* M3-1：串口收固件 → 外部 Flash */
 #include "aht21.h"
 #include "soft_i2c.h"
 #include "aht21_handler.h"
@@ -212,6 +213,9 @@ int main(void)
     SEGGER_RTT_printf(0, "[W25Q] init ret=%d\r\n", (int)w_ret);
     if (w_ret == W25Q64_OK) {
       w25q64_selftest();                                  /* 一次性验收，跑通后可注释掉 */
+#if OTA_RECV_ENABLE
+      ota_reset();                                        /* M3-1：开工前清一次接收状态 */
+#endif
     }
   }
 
