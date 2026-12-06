@@ -45,18 +45,15 @@ typedef enum {
     W25Q64_ERR_PARAM,        /* 参数非法（长度 0 / 跨页 / 越界） */
 } w25q64_err_t;
 
-/* ══════════ 已实现（地基，直接用） ══════════ */
 w25q64_err_t w25q64_init(void);          /* 上电延时 + 读 ID 校验 */
 uint8_t      w25q64_is_busy(void);       /* 1 = 正在擦/写 */
 
-/* ══════════ 已实现（步骤 1~5，2026-11-30 验收全绿） ══════════ */
 uint32_t     w25q64_read_jedec_id(void);
 w25q64_err_t w25q64_read(uint32_t addr, uint8_t *buf, uint16_t len);
 w25q64_err_t w25q64_sector_erase(uint32_t addr);
 w25q64_err_t w25q64_page_program(uint32_t addr, const uint8_t *data, uint16_t len);
 void         w25q64_selftest(void);
 
-/* ══════════ 待你实现 ══════════ */
 w25q64_err_t w25q64_write(uint32_t addr, const uint8_t *data, uint16_t len); /* 自动拆页 */
 w25q64_err_t w25q64_update(uint32_t addr, const uint8_t *data, uint16_t len);/* 读-改-写，自动拆页 */
 #endif /* __W25Q64_H */
