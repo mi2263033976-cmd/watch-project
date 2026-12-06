@@ -214,6 +214,9 @@ int main(void)
     if (w_ret == W25Q64_OK) {
       w25q64_selftest();                                  /* 一次性验收，跑通后可注释掉 */
 #if OTA_RECV_ENABLE
+#if OTA_META_ERASE_B_TEST
+      (void)w25q64_sector_erase(OTA_META_B_ADDR);          /* 临时：模拟元数据 B 被写坏 */
+#endif
       ota_meta_init();                                    /* M3-2：选出当前有效的元数据记录 */
       ota_reset();                                        /* M3-1：开工前清一次接收状态 */
 #endif

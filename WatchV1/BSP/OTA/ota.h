@@ -49,6 +49,9 @@ typedef struct {
 /* 1 = 把所有串口整帧都当 OTA 数据（验收用）；平时 0，不影响帧统计 */
 #define OTA_RECV_ENABLE  1
 
+/* 1 = 开机先擦掉元数据 B 扇区，用来验证"一份坏了能否从另一份恢复"（验收专用，平时 0） */
+#define OTA_META_ERASE_B_TEST  0
+
 /* ---- M3-1 接收 ---- */
 void         ota_reset(void);
 w25q64_err_t ota_feed(const uint8_t *data, uint16_t len);
