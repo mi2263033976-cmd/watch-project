@@ -33,7 +33,6 @@ static uint16_t crc16_update(uint16_t crc, const uint8_t *buf, uint16_t len)
     return crc;
 }
 
-/* ═════════════════════════ 地基（已实现） ═════════════════════════ */
 
 /* ═════════════════════════ M3-2 元数据 ═════════════════════════ */
 
@@ -69,7 +68,7 @@ const ota_meta_t *ota_meta_current(void)
     return (s_meta_ok != 0U) ? &s_meta : NULL;
 }
 
-/* ═════════════════════════ 步骤 2（已完成） ═════════════════════════ */
+
 void ota_meta_init(void)
 {
     /* 读 A、读 B，取"合法且 seq 最大"的那份；都不合法就当作没有镜像 */
@@ -111,7 +110,7 @@ void ota_meta_init(void)
         SEGGER_RTT_printf(0, "[OTA] meta: none\r\n");
     }
 }
-/* ═════════════════════════ 步骤 3（已完成） ═════════════════════════ */
+
 w25q64_err_t ota_meta_commit(void)
 {
     /* 把"刚收完的这份镜像"写成一条新记录：写到不是当前的那份，写完读回校验 */
@@ -216,7 +215,7 @@ w25q64_err_t ota_feed(const uint8_t *data, uint16_t len)
     return s_err;
 }
 
-/* ═════════════════════════ 收尾（已实现） ═════════════════════════ */
+
 void ota_finish(void)
 {
     static uint8_t rd[32];

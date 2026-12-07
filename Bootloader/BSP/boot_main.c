@@ -1,0 +1,248 @@
+/**
+  ******************************************************************************
+  * @file    boot_main.c
+  * @brief   Bootloader 主流程：看条子 → 搬家 → 交班
+  *
+  *  这里的 main() 在 CubeMX 生成的 main.c 里，它做完全部初始化后调用 boot_run()。
+  *  boot_run() 一旦调用就**不再返回**（要么跳去 App，要么进恢复模式）。
+  ******************************************************************************
+  */
+#include "main.h"
+#include "w25q64.h"
+#include "SEGGER_RTT.h"
+#include <stddef.h>
+#include <string.h>
+
+/* ═════════════════════════ 常量 ═════════════════════════ */
+
+#define APP_ADDR            0x08004000UL        /* App 的链接地址（必须与 App 工程 IROM1 一致） */
+#define APP_RAM_TOP         0x20020000UL        /* 128 KB RAM 的栈顶 */
+
+#define OTA_META_A_ADDR     0x00002000UL        /* 与 App 侧 ota.h 必须完全一致 */
+#define OTA_META_B_ADDR     0x00003000UL
+#define OTA_MAGIC           0x4F544131UL
+#define OTA_STATE_VALID     1UL
+
+#define FLASH_PAGE          1024U               /* 搬运时的临时块 */
+#define BOOT_BUF_SIZE       1024U
+
+#define APP_MAX_SIZE        0x7C000UL          /* 496 KB = 512K - 16K */
+#define OTA_SLOT_A_ADDR     0x00100000UL
+#define OTA_SLOT_B_ADDR     0x00200000UL
+
+/* ═════════════════════════ 元数据结构（跨工程契约） ═════════════════════════ */
+/* 改动这里必须同步改 App 侧 ota.h，否则两边读出来的字段对不上 */
+typedef struct {
+    uint32_t magic;
+    uint32_t seq;
+    uint32_t slot;
+    uint32_t len;
+    uint32_t crc;
+    uint32_t state;
+    uint32_t self_crc;
+} boot_meta_t;
+
+/* 编译期检查结构大小，防止两边改歪了还浑然不知 */
+typedef char boot_meta_size_check[(sizeof(boot_meta_t) == 28U) ? 1 : -1];
+
+/* ═════════════════════════ 读元数据 ═════════════════════════ */
+
+static uint32_t boot_crc16(uint32_t crc, const uint8_t *buf, uint16_t len)
+{
+    uint16_t c = (uint16_t)crc;
+    uint16_t i;
+    uint8_t  b;
+
+    for (i = 0U; i < len; i++) {
+        c ^= (uint16_t)((uint16_t)buf[i] << 8U);
+        for (b = 0U; b < 8U; b++) {
+            c = ((c & 0x8000U) != 0U) ? (uint16_t)((c << 1) ^ 0x1021U) : (uint16_t)(c << 1);
+        }
+    }
+    return (uint32_t)c;
+}
+
+static uint8_t boot_meta_valid(const boot_meta_t *m)
+{
+    if (m->magic != OTA_MAGIC) { return 0U; }
+    return (boot_crc16(0xFFFFU, (const uint8_t *)m, (uint16_t)offsetof(boot_meta_t, self_crc))
+            == m->self_crc) ? 1U : 0U;
+}
+
+/* 读两份元数据，把"合法且 seq 最大"的那份返回；没有则返回 0 */
+static uint8_t boot_meta_pick(boot_meta_t *out)
+{
+    boot_meta_t a, b;
+    uint8_t a_ok = 0U;
+    uint8_t b_ok = 0U;
+
+    if (w25q64_read(OTA_META_A_ADDR, (uint8_t *)&a, sizeof(a)) == W25Q64_OK) {
+        a_ok = boot_meta_valid(&a);
+    }
+    if (w25q64_read(OTA_META_B_ADDR, (uint8_t *)&b, sizeof(b)) == W25Q64_OK) {
+        b_ok = boot_meta_valid(&b);
+    }
+
+    if ((a_ok != 0U) && (b_ok != 0U)) {
+        *out = (a.seq >= b.seq) ? a : b;
+    } else if (a_ok != 0U) {
+        *out = a;
+    } else if (b_ok != 0U) {
+        *out = b;
+    } else {
+        return 0U;
+    }
+    return 1U;
+}
+
+/* ═════════════════════════ 阶段 2（已完成）：搬家 ═════════════════════════ */
+
+/**
+  * @brief  把外部 Flash 里的镜像搬到内部 Flash 的 App 区
+  * @param  src   外部 Flash 里的起始地址（记录的 slot 字段）
+  * @param  len   镜像字节数
+  * @param  crc   期望的 CRC16（来自元数据）
+  * @return 1 = 成功，0 = 失败
+  *
+  * 判据：擦 Sector1~7 → 按 1 KB 读搬 → 写进内部（按 32 位字）→ 读回内部算 CRC 比对
+  */
+
+
+
+static uint8_t boot_copy_image(uint32_t src, uint32_t len,uint32_t crc)
+{
+    static uint8_t buf[BOOT_BUF_SIZE];
+    uint32_t pm = 0U;                       /* 用来记住进入前的中断状态 */
+    uint32_t pageError = 0U;                /* 擦除失败的页号 */ 
+    FLASH_EraseInitTypeDef erase = {0};
+    uint32_t word;
+    uint32_t off = 0U;
+    uint32_t crc_check = 0xFFFFU;           /* 计算值，初值必须和 App 侧一致 */
+
+    if ((len == 0U) || (len > APP_MAX_SIZE - 4U))             { return 0U; }
+    if ((src != OTA_SLOT_A_ADDR) && (src != OTA_SLOT_B_ADDR)) { return 0U; }
+    if((uint32_t)len > (W25Q64_TOTAL_SIZE - src))             { return 0U; }
+
+    pm = __get_PRIMASK();     // 先记住"进来之前中断是开还是关"
+    __disable_irq();          // 关
+    HAL_FLASH_Unlock();       // 解锁
+
+    erase.TypeErase     = FLASH_TYPEERASE_SECTORS; // 按扇区擦
+    erase.Sector        = FLASH_SECTOR_1;          // 起始扇区号,APP起点
+    erase.NbSectors     = 7U;                      // 从起始扇区开始，连续擦7个
+    erase.VoltageRange  = FLASH_VOLTAGE_RANGE_3;   // 电压范围 2.7~3.6V 并行位宽 32
+
+    if (HAL_FLASHEx_Erase(&erase, &pageError) != HAL_OK) {      // 擦除 APP 区
+        __set_PRIMASK(pm);
+        HAL_FLASH_Lock();
+        return 0U;
+    }
+    __set_PRIMASK(pm);     // 恢复成进入前的状态
+
+    while (off < len)       //这一次搬多少,
+    {
+        //在“剩下的量”和“一个块的大小”之间取较小的那个
+        uint32_t n = ((len - off) < BOOT_BUF_SIZE) ? (len - off) : BOOT_BUF_SIZE;
+        uint32_t k,i;
+
+        //从外部 Flash 读 n 字节到 buf
+        if(W25Q64_OK != w25q64_read(src + off,buf,(uint16_t)n))  {
+            SEGGER_RTT_printf(0, "[BOOT] read fail at 0x%06X\r\n", (unsigned)(src + off));
+            HAL_FLASH_Lock();
+            return 0U;
+        }  
+        k = n;
+        while ((k & 3U) != 0U) {  // 补齐到 4 的倍数
+            buf[k++] = 0xFFU;
+        }
+
+        pm = __get_PRIMASK();     // 先记住"进来之前中断是开还是关"
+        __disable_irq();          // 关
+
+         for (i = 0; i < k; i += 4)
+        {
+            memcpy(&word, &buf[i],4);  //把 buf 中的 4 个字节拼成一个 uint32;
+            if(HAL_OK != HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,APP_ADDR + off + i,(uint64_t)word))
+            {
+                __set_PRIMASK(pm);
+                HAL_FLASH_Lock();
+                return 0U;
+            }
+        }
+        __set_PRIMASK(pm);     // 恢复成进入前的状态
+
+        /* 写完这一块之后，再从内部 Flash 读回来算 CRC（必须写在写之后） */
+        crc_check = boot_crc16(crc_check, (const uint8_t *)(APP_ADDR + off), (uint16_t)n);
+
+        off += n;
+    }
+
+    HAL_FLASH_Lock();         // 锁
+
+    return (crc_check == crc) ? 1U : 0U;  // 校验的是"写进内部 Flash 的东西"
+}
+
+/* ═════════════════════════ 阶段 3（你来写）：交班 ═════════════════════════ */
+
+/**
+  * @brief  跳到 App
+  *
+  * TODO 步骤 B：那 20 行
+  *
+  * 【要做什么】
+  *   ① 读 App 向量表的头 8 字节：sp = *(uint32_t*)APP_ADDR、pc = *(uint32_t*)(APP_ADDR+4)
+  *   ② 合法性检查：sp 必须落在 0x20000000~0x20020000 之间（否则说明 App 是空的/坏的）
+  *   ③ 关中断、关 SysTick、清 NVIC
+  *   ④ SCB->VTOR = APP_ADDR
+  *   ⑤ __set_MSP(sp)，然后 ((void(*)(void))pc)()
+  *
+  * 【注意】
+  *   · 跳的是 Reset_Handler，不是 main —— main 之前还有 .data 拷贝 / .bss 清零
+  *   · 跳过去之后这个函数不会返回，别在它后面写任何代码
+  *   · ③ 里的关中断是必须的：否则跳转瞬间来个中断，CPU 还按 bootloader 的向量表跳
+  */
+static void boot_jump_to_app(void)
+{
+    /* ── 下面这段你来写 ── */
+}
+
+/* ═════════════════════════ 恢复模式（已给）：没镜像可装时的最后一道防线 ═════════════════════════ */
+static void boot_recovery_mode(void)
+{
+    SEGGER_RTT_printf(0, "[BOOT] recovery mode: no usable image\r\n");
+    
+    for (;;) {
+        HAL_Delay(500);                       /* 正式版这里等串口/BLE 收新固件 */
+        SEGGER_RTT_printf(0, "[BOOT] waiting for firmware...\r\n");
+    }
+}
+
+/* ═════════════════════════ 主流程（已给） ═════════════════════════ */
+void boot_run(void)
+{
+    boot_meta_t meta;
+
+    SEGGER_RTT_printf(0, "[BOOT] start, app_addr=0x%08X\r\n", (unsigned)APP_ADDR);
+
+    /* ① 看条子 */
+    if ((boot_meta_pick(&meta) == 0U) || (meta.state != OTA_STATE_VALID)) {
+        boot_recovery_mode();                 /* 没有合法记录 → 不冒险跳 */
+    }
+
+    SEGGER_RTT_printf(0, "[BOOT] meta seq=%u slot=0x%06X len=%u crc=0x%04X\r\n",
+                      (unsigned)meta.seq, (unsigned)meta.slot,
+                      (unsigned)meta.len, (unsigned)meta.crc);
+
+    /* ② 搬家 */
+    if (boot_copy_image(meta.slot, meta.len, meta.crc) == 0U) {
+        SEGGER_RTT_printf(0, "[BOOT] copy FAILED -> recovery\r\n");
+        boot_recovery_mode();
+    }
+
+    /* ③ 交班 */
+    SEGGER_RTT_printf(0, "[BOOT] jumping to app\r\n");
+    boot_jump_to_app();
+
+    /* 正常情况下走不到这里 */
+    boot_recovery_mode();
+}
