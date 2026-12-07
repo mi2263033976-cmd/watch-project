@@ -13,8 +13,6 @@
 #include <stddef.h>
 #include <string.h>
 
-/* ═════════════════════════ 常量 ═════════════════════════ */
-
 #define APP_ADDR            0x08004000UL        /* App 的链接地址（必须与 App 工程 IROM1 一致） */
 #define APP_RAM_TOP         0x20020000UL        /* 128 KB RAM 的栈顶 */
 
@@ -30,7 +28,6 @@
 #define OTA_SLOT_A_ADDR     0x00100000UL
 #define OTA_SLOT_B_ADDR     0x00200000UL
 
-/* ═════════════════════════ 元数据结构（跨工程契约） ═════════════════════════ */
 /* 改动这里必须同步改 App 侧 ota.h，否则两边读出来的字段对不上 */
 typedef struct {
     uint32_t magic;
@@ -44,8 +41,6 @@ typedef struct {
 
 /* 编译期检查结构大小，防止两边改歪了还浑然不知 */
 typedef char boot_meta_size_check[(sizeof(boot_meta_t) == 28U) ? 1 : -1];
-
-/* ═════════════════════════ 读元数据 ═════════════════════════ */
 
 static uint32_t boot_crc16(uint32_t crc, const uint8_t *buf, uint16_t len)
 {
@@ -94,8 +89,6 @@ static uint8_t boot_meta_pick(boot_meta_t *out)
     }
     return 1U;
 }
-
-/* ═════════════════════════ 阶段 2（已完成）：搬家 ═════════════════════════ */
 
 /**
   * @brief  把外部 Flash 里的镜像搬到内部 Flash 的 App 区
@@ -182,8 +175,6 @@ static uint8_t boot_copy_image(uint32_t src, uint32_t len,uint32_t crc)
     return (crc_check == crc) ? 1U : 0U;  // 校验的是"写进内部 Flash 的东西"
 }
 
-/* ═════════════════════════ 阶段 3（你来写）：交班 ═════════════════════════ */
-
 /**
   * @brief  跳到 App
   *
@@ -206,7 +197,6 @@ static void boot_jump_to_app(void)
     /* ── 下面这段你来写 ── */
 }
 
-/* ═════════════════════════ 恢复模式（已给）：没镜像可装时的最后一道防线 ═════════════════════════ */
 static void boot_recovery_mode(void)
 {
     SEGGER_RTT_printf(0, "[BOOT] recovery mode: no usable image\r\n");
@@ -217,7 +207,6 @@ static void boot_recovery_mode(void)
     }
 }
 
-/* ═════════════════════════ 主流程（已给） ═════════════════════════ */
 void boot_run(void)
 {
     boot_meta_t meta;
