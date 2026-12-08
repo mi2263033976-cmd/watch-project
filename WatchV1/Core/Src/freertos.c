@@ -526,6 +526,13 @@ static void StartLvglTask(void *argument)
 
     SEGGER_RTT_printf(0, "[LVGL] init done (GuiGuider UI)\r\n");
 
+    /* UI 起来了 + 刷过至少一帧 = 这次启动算成功，清掉试启动计数（只写一次，之后不再碰 Flash） */
+    for (uint8_t warm = 0U; warm < 2U; warm++) {
+        lv_timer_handler();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    ota_boot_confirm();
+
     for (;;) {
         sensor_sample_t s;
 

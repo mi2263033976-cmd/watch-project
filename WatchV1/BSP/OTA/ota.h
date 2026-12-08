@@ -35,7 +35,7 @@
 #define OTA_STATE_INVALID 0U                    /* 无效：没传完 / 校验没过 */
 #define OTA_STATE_VALID   1U                    /* 有效：可以搬去内部 Flash */
 
-/* ---- 元数据记录（32 B，8 个 uint32，无填充） ---- */
+/* ---- 元数据记录（36 B，9 个 uint32，无填充） ---- */
 typedef struct {
     uint32_t magic;        /* 必须等于 OTA_MAGIC */
     uint32_t seq;          /* 单调递增，越大越新 */
@@ -45,10 +45,17 @@ typedef struct {
     uint32_t state;        /* OTA_STATE_INVALID / OTA_STATE_VALID */
     uint32_t self_crc;     /* 前 6 个字段（24 B）的 CRC16；不覆盖自己 */
     uint32_t installed;    /* 0xFFFFFFFF=未装（扇区擦完天然如此）0=已装；不在 self_crc 范围内 */
+    uint32_t boot_count;   /* bit31=1 表示"试启动中"，低 3 位 = 剩余试启动次数；0 = 已确认 */
 } ota_meta_t;
+
+/* 新装时的初始 boot_count = bit31 | 3 次额度 */
+#define OTA_BOOT_TRIALS   0x80000007UL
 
 /* 1 = 把所有串口整帧都当 OTA 数据（验收用）；平时 0，不影响帧统计 */
 #define OTA_RECV_ENABLE  1
+
+/* 1 = 元数据提交成功后自动重启进入安装（一键升级）；调试时可改 0 */
+#define OTA_AUTO_REBOOT  1
 
 /* 1 = 开机先擦掉元数据 B 扇区，用来验证"一份坏了能否从另一份恢复"（验收专用，平时 0） */
 #define OTA_META_ERASE_B_TEST  0
@@ -62,5 +69,6 @@ void         ota_finish(void);
 void                ota_meta_init(void);                 /* 上电读一次，选出当前有效记录 */
 const ota_meta_t *  ota_meta_current(void);              /* NULL = 没有可用镜像 */
 w25q64_err_t        ota_meta_commit(void);               /* 接收成功后写一次元数据（内部用） */
+void                ota_boot_confirm(void);              /* App 启动成功后清 boot_count（一次写，无需擦） */
 
 #endif /* __OTA_H */

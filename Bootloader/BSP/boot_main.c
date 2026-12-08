@@ -43,10 +43,13 @@ typedef struct {
     uint32_t state;
     uint32_t self_crc;
     uint32_t installed;     /* 0xFFFFFFFF=未装 / 0=已装；不在 self_crc 范围内 */
+    uint32_t boot_count;    /* bit31=1 试启动中，低 3 位=剩余次数；0=已确认 */
 } boot_meta_t;
 
 /* 编译期检查结构大小，防止两边改歪了还浑然不知 */
-typedef char boot_meta_size_check[(sizeof(boot_meta_t) == 32U) ? 1 : -1];
+typedef char boot_meta_size_check[(sizeof(boot_meta_t) == 36U) ? 1 : -1];
+
+#define BOOT_TRIALS   0x80000007UL
 
 /* ─────────────────────────── 元数据读取 ─────────────────────────── */
 static uint32_t boot_crc16(uint32_t crc, const uint8_t *buf, uint16_t len)
@@ -71,13 +74,14 @@ static uint8_t boot_meta_valid(const boot_meta_t *m)
             == m->self_crc) ? 1U : 0U;
 }
 
-/* 读两份元数据，把"合法且 seq 最大"的那份返回；
-   *out_addr 带出这条记录在哪个扇区（写 installed 标记时要用）；没有合法记录返回 0 */
-static uint8_t boot_meta_pick(boot_meta_t *out, uint32_t *out_addr)
+/* 读两份元数据，把"合法且 seq 最大"的那份返回；prefer_older=1 时改成取 seq 最小（回滚用）
+   *out_addr 带出这条记录在哪个扇区；没有合法记录返回 0 */
+static uint8_t boot_meta_pick(boot_meta_t *out, uint32_t *out_addr, uint8_t prefer_older)
 {
     boot_meta_t a, b;
     uint8_t a_ok = 0U;
     uint8_t b_ok = 0U;
+    uint8_t take_b;
 
     if (w25q64_read(OTA_META_A_ADDR, (uint8_t *)&a, sizeof(a)) == W25Q64_OK) {
         a_ok = boot_meta_valid(&a);
@@ -86,32 +90,26 @@ static uint8_t boot_meta_pick(boot_meta_t *out, uint32_t *out_addr)
         b_ok = boot_meta_valid(&b);
     }
 
-    if ((a_ok != 0U) && (b_ok != 0U)) {
-        if (a.seq >= b.seq) { *out = a; *out_addr = OTA_META_A_ADDR; }
-        else                { *out = b; *out_addr = OTA_META_B_ADDR; }
-    } else if (a_ok != 0U) {
-        *out = a; *out_addr = OTA_META_A_ADDR;
-    } else if (b_ok != 0U) {
-        *out = b; *out_addr = OTA_META_B_ADDR;
-    } else {
-        return 0U;
-    }
+    if ((a_ok == 0U) && (b_ok == 0U)) { return 0U; }
+    if (a_ok == 0U) { *out = b; *out_addr = OTA_META_B_ADDR; return 1U; }
+    if (b_ok == 0U) { *out = a; *out_addr = OTA_META_A_ADDR; return 1U; }
+
+    take_b = (prefer_older != 0U) ? (b.seq < a.seq) : (b.seq > a.seq);
+    if (take_b != 0U) { *out = b; *out_addr = OTA_META_B_ADDR; }
+    else              { *out = a; *out_addr = OTA_META_A_ADDR; }
     return 1U;
 }
 
-/* 搬完之后打"已安装"标记：把 installed 从 0xFFFFFFFF 写成 0（1→0，不用擦扇区）
-   注意：meta 在【外部】 Flash 上，必须走 w25q64 驱动；HAL_FLASH_Program 是内部 Flash 的 API，
-   而 0x0000_301C 在 F4 上是内部 Flash 的别名窗口，用错会把自己的镜像写坏。 */
-static uint8_t boot_mark_installed(uint32_t meta_addr)
+/* 往外部 Flash 的元数据记录里"写一个字段"（只能 1→0；失败返回 0） */
+static uint8_t boot_set_field(uint32_t meta_addr, uint16_t offset, uint32_t value)
 {
-    uint32_t addr  = meta_addr + (uint32_t)offsetof(boot_meta_t, installed);
-    uint32_t zero  = 0U;
+    uint32_t addr  = meta_addr + offset;
     uint32_t check = 0xFFFFFFFFUL;
 
-    if (w25q64_write(addr, (const uint8_t *)&zero, sizeof(zero)) != W25Q64_OK) { return 0U; }
-    if (w25q64_read(addr, (uint8_t *)&check, sizeof(check)) != W25Q64_OK)       { return 0U; }
+    if (w25q64_write(addr, (const uint8_t *)&value, sizeof(value)) != W25Q64_OK) { return 0U; }
+    if (w25q64_read(addr, (uint8_t *)&check, sizeof(check)) != W25Q64_OK)        { return 0U; }
 
-    return (check == 0UL) ? 1U : 0U;
+    return (check == value) ? 1U : 0U;
 }
 
 /* ───────────────────── 搬家：外部 Flash → 内部 Flash ───────────────────── */
@@ -266,30 +264,49 @@ void boot_run(void)
     SEGGER_RTT_printf(0, "[BOOT] start, app_addr=0x%08X\r\n", (unsigned)APP_ADDR);
 
     /* ① 看条子 */
-    if ((boot_meta_pick(&meta, &meta_addr) == 0U) || (meta.state != OTA_STATE_VALID)) {
+    if ((boot_meta_pick(&meta, &meta_addr, 0U) == 0U) || (meta.state != OTA_STATE_VALID)) {
         boot_recovery_mode();                 /* 没有合法记录 → 不冒险跳 */
     }
 
-    SEGGER_RTT_printf(0, "[BOOT] meta seq=%u slot=0x%06X len=%u crc=0x%04X installed=0x%08X\r\n",
-                      (unsigned)meta.seq, (unsigned)meta.slot,
-                      (unsigned)meta.len, (unsigned)meta.crc, (unsigned)meta.installed);
+    SEGGER_RTT_printf(0, "[BOOT] meta seq=%u slot=0x%06X len=%u crc=0x%04X inst=0x%08X bc=0x%08X\r\n",
+                      (unsigned)meta.seq, (unsigned)meta.slot, (unsigned)meta.len,
+                      (unsigned)meta.crc, (unsigned)meta.installed, (unsigned)meta.boot_count);
 
-    /* ② 搬家：只有"未安装"才搬（已安装时直接跳，避开每次开机 7 秒的重搬） */
 #if BOOT_SKIP_COPY
     SEGGER_RTT_printf(0, "[BOOT] SKIP_COPY=1, 不搬，直接跳\n");
 #else
+    /* ② 搬家：只有"未安装"才搬（已装则秒起） */
     if (meta.installed != 0x00000000UL) {
         if (boot_copy_image(meta.slot, meta.len, meta.crc) == 0U) {
             SEGGER_RTT_printf(0, "[BOOT] copy FAILED -> recovery\r\n");
             boot_recovery_mode();
         }
-        if (boot_mark_installed(meta_addr) == 0U) {
-            SEGGER_RTT_printf(0, "[BOOT] mark installed FAILED\r\n");   /* 只是下次还会重搬，不影响本次启动 */
+        (void)boot_set_field(meta_addr, (uint16_t)offsetof(boot_meta_t, installed), 0U);
+        SEGGER_RTT_printf(0, "[BOOT] installed OK\r\n");
+    }
+
+    /* ③ 试启动计数：bit31=1 表示还没被 App 确认；低 3 位是剩余次数 */
+    if ((meta.boot_count & 0x80000000UL) != 0UL) {
+        if ((meta.boot_count & 0x07UL) != 0UL) {
+            (void)boot_set_field(meta_addr, (uint16_t)offsetof(boot_meta_t, boot_count),
+                                 meta.boot_count & (meta.boot_count - 1UL));   /* 清最低置位 = 用掉一次 */
+            SEGGER_RTT_printf(0, "[BOOT] trial, left=0x%X\r\n", (unsigned)(meta.boot_count & 0x07UL));
         } else {
-            SEGGER_RTT_printf(0, "[BOOT] installed OK\r\n");
+            /* 额度耗尽 → 回滚：装另一槽（seq 更小的那份），并把坏的这条作废 */
+            boot_meta_t old;
+            uint32_t    old_addr = 0U;
+
+            SEGGER_RTT_printf(0, "[BOOT] boot count exhausted -> rollback\r\n");
+            if ((boot_meta_pick(&old, &old_addr, 1U) == 0U) ||
+                (old.state != OTA_STATE_VALID) || (old_addr == meta_addr)) {
+                boot_recovery_mode();
+            }
+            if (boot_copy_image(old.slot, old.len, old.crc) == 0U) { boot_recovery_mode(); }
+            (void)boot_set_field(old_addr, (uint16_t)offsetof(boot_meta_t, installed), 0U);
+            /* 把"跑不起来"的那条记录 state 写成 0（INVALID）：1→0 合法，且会顺带破坏它的 self_crc */
+            (void)boot_set_field(meta_addr, (uint16_t)offsetof(boot_meta_t, state), 0U);
+            SEGGER_RTT_printf(0, "[BOOT] rolled back to seq=%u\r\n", (unsigned)old.seq);
         }
-    } else {
-        SEGGER_RTT_printf(0, "[BOOT] already installed, skip copy\r\n");
     }
 #endif
 

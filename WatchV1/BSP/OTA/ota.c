@@ -102,10 +102,10 @@ void ota_meta_init(void)
         s_meta      = *best;
         s_meta_addr = best_addr;
         s_meta_ok   = 1U;
-        SEGGER_RTT_printf(0, "[OTA] meta: seq=%u slot=0x%06X len=%u crc=0x%04X state=%u installed=0x%08X (rec@0x%06X)\r\n",
+        SEGGER_RTT_printf(0, "[OTA] meta: seq=%u slot=0x%06X len=%u crc=0x%04X state=%u inst=0x%08X bc=0x%08X (rec@0x%06X)\r\n",
                           (unsigned)s_meta.seq, (unsigned)s_meta.slot,
                           (unsigned)s_meta.len, (unsigned)s_meta.crc, (unsigned)s_meta.state,
-                          (unsigned)s_meta.installed, (unsigned)s_meta_addr);
+                          (unsigned)s_meta.installed, (unsigned)s_meta.boot_count, (unsigned)s_meta_addr);
     } else {
         SEGGER_RTT_printf(0, "[OTA] meta: none\r\n");
     }
@@ -134,6 +134,7 @@ w25q64_err_t ota_meta_commit(void)
     meta.state      = OTA_STATE_VALID;
     meta.self_crc   = meta_self_crc(&meta);                          /* 必须最后算 */
     meta.installed  = 0xFFFFFFFFUL;                                  /* 未安装：等 bootloader 搬完写 0 */
+    meta.boot_count = OTA_BOOT_TRIALS;                               /* 给 3 次试启动额度 */
 
     rc = w25q64_write(target, (const uint8_t *)&meta, sizeof(meta));
     if (rc != W25Q64_OK){
@@ -277,5 +278,36 @@ void ota_finish(void)
     if (s_crc_rx == crc_rd) {
         rc = ota_meta_commit();
         SEGGER_RTT_printf(0, "[OTA] meta commit: %s\r\n", (rc == W25Q64_OK) ? "OK" : "FAIL");
+
+#if OTA_AUTO_REBOOT
+        if (rc == W25Q64_OK) {
+            SEGGER_RTT_printf(0, "[OTA] reboot to install...\r\n");
+            HAL_Delay(300);                 /* 让日志先出去 */
+            NVIC_SystemReset();             /* 重启后由 bootloader 搬运安装 */
+        }
+#endif
+    }
+}
+
+/* App 启动成功后调用一次：把 boot_count 清 0（确认这次启动是好的）。
+   Flash 只能 1→0，而"清 0"正好是清位，所以一次写完成，不用擦扇区。 */
+void ota_boot_confirm(void)
+{
+    static uint8_t s_done = 0U;
+    uint32_t addr;
+    uint32_t zero  = 0U;
+    uint32_t check = 0xFFFFFFFFUL;
+
+    if ((s_done != 0U) || (s_meta_ok == 0U)) { return; }
+    if (s_meta.boot_count == 0U) { s_done = 1U; return; }   /* 早就确认过 */
+
+    addr = s_meta_addr + (uint32_t)offsetof(ota_meta_t, boot_count);
+    if (w25q64_write(addr, (const uint8_t *)&zero, sizeof(zero)) != W25Q64_OK) { return; }
+    if (w25q64_read(addr, (uint8_t *)&check, sizeof(check)) != W25Q64_OK)      { return; }
+
+    if (check == 0U) {
+        s_meta.boot_count = 0U;
+        s_done = 1U;
+        SEGGER_RTT_printf(0, "[OTA] boot confirmed\r\n");
     }
 }
