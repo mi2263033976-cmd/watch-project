@@ -105,8 +105,6 @@ static uint8_t boot_meta_pick(boot_meta_t *out)
   * 判据：擦 Sector1~7 → 按 1 KB 读搬 → 写进内部（按 32 位字）→ 读回内部算 CRC 比对
   */
 
-
-
 static uint8_t boot_copy_image(uint32_t src, uint32_t len,uint32_t crc)
 {
     static uint8_t buf[BOOT_BUF_SIZE];
@@ -180,26 +178,46 @@ static uint8_t boot_copy_image(uint32_t src, uint32_t len,uint32_t crc)
     return (crc_check == crc) ? 1U : 0U;  // 校验的是"写进内部 Flash 的东西"
 }
 
-/* ─────────────────── 跳转：交给 App（待实现） ─────────────────── */
+/* ─────────────────── 跳转：交给 App ─────────────────── */
 
 /**
-  * @brief  跳到 App
+  * @brief  跳到 App（0x08004000 处的 Reset_Handler）
   *
-  * 【要做什么】
-  *   ① 读 App 向量表的头 8 字节：sp = *(uint32_t*)APP_ADDR、pc = *(uint32_t*)(APP_ADDR+4)
-  *   ② 合法性检查：sp 必须落在 0x20000000~0x20020000 之间（否则说明 App 是空的/坏的）
-  *   ③ 关中断、关 SysTick、清 NVIC
-  *   ④ SCB->VTOR = APP_ADDR
-  *   ⑤ __set_MSP(sp)，然后 ((void(*)(void))pc)()
-  *
-  * 【注意】
-  *   · 跳的是 Reset_Handler，不是 main —— main 之前还有 .data 拷贝 / .bss 清零
-  *   · 跳过去之后这个函数不会返回，别在它后面写任何代码
-  *   · ③ 里的关中断是必须的：否则跳转瞬间来个中断，CPU 还按 bootloader 的向量表跳
+  * 跳之前必须做齐：sp 合法 → 关中断 → 停 SysTick → 清 NVIC → 换 VTOR → 换 MSP
+  * 跳过去不会返回；sp / pc 非法则 return，由调用方进恢复模式
   */
 static void boot_jump_to_app(void)
 {
-    /* ── 下面这段你来写 ── */
+    uint32_t sp = *(volatile uint32_t *)APP_ADDR;
+    uint32_t pc = *(volatile uint32_t *)(APP_ADDR + 4U);
+    uint32_t i;
+
+    /* 栈顶必须落在 SRAM 里；App 没烧时这里是 0xFFFFFFFF */
+    if ((sp < 0x20000000UL) || (sp > 0x20020000UL)) { return; }
+
+    /* 入口地址必须落在 App 区内 */
+    if ((pc < APP_ADDR) || (pc >= 0x08080000UL)) { return; }
+
+    __disable_irq();
+    SysTick->CTRL = 0U;                     /* 停计数器 */
+    SysTick->LOAD = 0U;                     /* 重装载值 */
+    SysTick->VAL  = 0U;                     /* 当前计数值 */
+
+    /* 关掉全部外部中断，并清掉"已经发生但还没处理"的挂起标志 */
+    for (i = 0U; i < 8U; i++)               /* 8 = CMSIS 上限（8×32 = 256 个中断号） */
+    {
+        NVIC->ICER[i] = 0xFFFFFFFFUL;
+        NVIC->ICPR[i] = 0xFFFFFFFFUL;
+    }
+
+    SCB->VTOR = APP_ADDR;
+
+    __set_MSP(sp);
+    __DSB();                                /* 等前面的写落地 */
+    __ISB();                                /* 清流水线，后面的取指用新状态 */
+
+    ((void (*)(void))pc)();
+    for (;;) { }                            /* 走不到这里 */
 }
 
 /* ──────────────────────── 恢复模式（最后一道防线） ──────────────────────── */
