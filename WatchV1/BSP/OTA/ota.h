@@ -35,7 +35,7 @@
 #define OTA_STATE_INVALID 0U                    /* 无效：没传完 / 校验没过 */
 #define OTA_STATE_VALID   1U                    /* 有效：可以搬去内部 Flash */
 
-/* ---- 元数据记录（28 B，7 个 uint32，无填充） ---- */
+/* ---- 元数据记录（32 B，8 个 uint32，无填充） ---- */
 typedef struct {
     uint32_t magic;        /* 必须等于 OTA_MAGIC */
     uint32_t seq;          /* 单调递增，越大越新 */
@@ -44,6 +44,7 @@ typedef struct {
     uint32_t crc;          /* 镜像 CRC16（CCITT-FALSE，初值 0xFFFF） */
     uint32_t state;        /* OTA_STATE_INVALID / OTA_STATE_VALID */
     uint32_t self_crc;     /* 前 6 个字段（24 B）的 CRC16；不覆盖自己 */
+    uint32_t installed;    /* 0xFFFFFFFF=未装（扇区擦完天然如此）0=已装；不在 self_crc 范围内 */
 } ota_meta_t;
 
 /* 1 = 把所有串口整帧都当 OTA 数据（验收用）；平时 0，不影响帧统计 */

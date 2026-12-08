@@ -102,10 +102,10 @@ void ota_meta_init(void)
         s_meta      = *best;
         s_meta_addr = best_addr;
         s_meta_ok   = 1U;
-        SEGGER_RTT_printf(0, "[OTA] meta: seq=%u slot=0x%06X len=%u crc=0x%04X state=%u (rec@0x%06X)\r\n",
+        SEGGER_RTT_printf(0, "[OTA] meta: seq=%u slot=0x%06X len=%u crc=0x%04X state=%u installed=0x%08X (rec@0x%06X)\r\n",
                           (unsigned)s_meta.seq, (unsigned)s_meta.slot,
                           (unsigned)s_meta.len, (unsigned)s_meta.crc, (unsigned)s_meta.state,
-                          (unsigned)s_meta_addr);
+                          (unsigned)s_meta.installed, (unsigned)s_meta_addr);
     } else {
         SEGGER_RTT_printf(0, "[OTA] meta: none\r\n");
     }
@@ -133,6 +133,7 @@ w25q64_err_t ota_meta_commit(void)
     meta.crc        = s_crc_rx;
     meta.state      = OTA_STATE_VALID;
     meta.self_crc   = meta_self_crc(&meta);                          /* 必须最后算 */
+    meta.installed  = 0xFFFFFFFFUL;                                  /* 未安装：等 bootloader 搬完写 0 */
 
     rc = w25q64_write(target, (const uint8_t *)&meta, sizeof(meta));
     if (rc != W25Q64_OK){

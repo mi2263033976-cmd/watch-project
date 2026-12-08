@@ -30,7 +30,7 @@
 #define OTA_SLOT_B_ADDR     0x00200000UL
 
 /* 临时：1 = 跳过搬运直接跳转（用于验证"交班"这一段，验完必须改回 0） */
-#define BOOT_SKIP_COPY      1
+#define BOOT_SKIP_COPY      0
 
 /* ───────────────────── 元数据结构（跨工程契约） ───────────────────── */
 /* 改动这里必须同步改 App 侧 ota.h，否则两边读出来的字段对不上 */
@@ -42,10 +42,11 @@ typedef struct {
     uint32_t crc;
     uint32_t state;
     uint32_t self_crc;
+    uint32_t installed;     /* 0xFFFFFFFF=未装 / 0=已装；不在 self_crc 范围内 */
 } boot_meta_t;
 
 /* 编译期检查结构大小，防止两边改歪了还浑然不知 */
-typedef char boot_meta_size_check[(sizeof(boot_meta_t) == 28U) ? 1 : -1];
+typedef char boot_meta_size_check[(sizeof(boot_meta_t) == 32U) ? 1 : -1];
 
 /* ─────────────────────────── 元数据读取 ─────────────────────────── */
 static uint32_t boot_crc16(uint32_t crc, const uint8_t *buf, uint16_t len)
@@ -70,8 +71,9 @@ static uint8_t boot_meta_valid(const boot_meta_t *m)
             == m->self_crc) ? 1U : 0U;
 }
 
-/* 读两份元数据，把"合法且 seq 最大"的那份返回；没有则返回 0 */
-static uint8_t boot_meta_pick(boot_meta_t *out)
+/* 读两份元数据，把"合法且 seq 最大"的那份返回；
+   *out_addr 带出这条记录在哪个扇区（写 installed 标记时要用）；没有合法记录返回 0 */
+static uint8_t boot_meta_pick(boot_meta_t *out, uint32_t *out_addr)
 {
     boot_meta_t a, b;
     uint8_t a_ok = 0U;
@@ -85,15 +87,31 @@ static uint8_t boot_meta_pick(boot_meta_t *out)
     }
 
     if ((a_ok != 0U) && (b_ok != 0U)) {
-        *out = (a.seq >= b.seq) ? a : b;
+        if (a.seq >= b.seq) { *out = a; *out_addr = OTA_META_A_ADDR; }
+        else                { *out = b; *out_addr = OTA_META_B_ADDR; }
     } else if (a_ok != 0U) {
-        *out = a;
+        *out = a; *out_addr = OTA_META_A_ADDR;
     } else if (b_ok != 0U) {
-        *out = b;
+        *out = b; *out_addr = OTA_META_B_ADDR;
     } else {
         return 0U;
     }
     return 1U;
+}
+
+/* 搬完之后打"已安装"标记：把 installed 从 0xFFFFFFFF 写成 0（1→0，不用擦扇区）
+   注意：meta 在【外部】 Flash 上，必须走 w25q64 驱动；HAL_FLASH_Program 是内部 Flash 的 API，
+   而 0x0000_301C 在 F4 上是内部 Flash 的别名窗口，用错会把自己的镜像写坏。 */
+static uint8_t boot_mark_installed(uint32_t meta_addr)
+{
+    uint32_t addr  = meta_addr + (uint32_t)offsetof(boot_meta_t, installed);
+    uint32_t zero  = 0U;
+    uint32_t check = 0xFFFFFFFFUL;
+
+    if (w25q64_write(addr, (const uint8_t *)&zero, sizeof(zero)) != W25Q64_OK) { return 0U; }
+    if (w25q64_read(addr, (uint8_t *)&check, sizeof(check)) != W25Q64_OK)       { return 0U; }
+
+    return (check == 0UL) ? 1U : 0U;
 }
 
 /* ───────────────────── 搬家：外部 Flash → 内部 Flash ───────────────────── */
@@ -216,6 +234,11 @@ static void boot_jump_to_app(void)
     SCB->VTOR = APP_ADDR;
 
     __set_MSP(sp);
+
+    /* 恢复"刚复位"的现场：PRIMASK 在擦写 Flash 时被关掉过，App 不会主动打开它。
+       放在最后一步 —— 此时 NVIC 已全关、SysTick 已停，开中断不会立刻进任何 ISR。 */
+    __set_PRIMASK(0U);
+
     __DSB();                                /* 等前面的写落地 */
     __ISB();                                /* 清流水线，后面的取指用新状态 */
 
@@ -238,25 +261,35 @@ static void boot_recovery_mode(void)
 void boot_run(void)
 {
     boot_meta_t meta;
+    uint32_t    meta_addr = 0U;
 
     SEGGER_RTT_printf(0, "[BOOT] start, app_addr=0x%08X\r\n", (unsigned)APP_ADDR);
 
     /* ① 看条子 */
-    if ((boot_meta_pick(&meta) == 0U) || (meta.state != OTA_STATE_VALID)) {
+    if ((boot_meta_pick(&meta, &meta_addr) == 0U) || (meta.state != OTA_STATE_VALID)) {
         boot_recovery_mode();                 /* 没有合法记录 → 不冒险跳 */
     }
 
-    SEGGER_RTT_printf(0, "[BOOT] meta seq=%u slot=0x%06X len=%u crc=0x%04X\r\n",
+    SEGGER_RTT_printf(0, "[BOOT] meta seq=%u slot=0x%06X len=%u crc=0x%04X installed=0x%08X\r\n",
                       (unsigned)meta.seq, (unsigned)meta.slot,
-                      (unsigned)meta.len, (unsigned)meta.crc);
+                      (unsigned)meta.len, (unsigned)meta.crc, (unsigned)meta.installed);
 
-    /* ② 搬家 */
+    /* ② 搬家：只有"未安装"才搬（已安装时直接跳，避开每次开机 7 秒的重搬） */
 #if BOOT_SKIP_COPY
     SEGGER_RTT_printf(0, "[BOOT] SKIP_COPY=1, 不搬，直接跳\n");
 #else
-    if (boot_copy_image(meta.slot, meta.len, meta.crc) == 0U) {
-        SEGGER_RTT_printf(0, "[BOOT] copy FAILED -> recovery\r\n");
-        boot_recovery_mode();
+    if (meta.installed != 0x00000000UL) {
+        if (boot_copy_image(meta.slot, meta.len, meta.crc) == 0U) {
+            SEGGER_RTT_printf(0, "[BOOT] copy FAILED -> recovery\r\n");
+            boot_recovery_mode();
+        }
+        if (boot_mark_installed(meta_addr) == 0U) {
+            SEGGER_RTT_printf(0, "[BOOT] mark installed FAILED\r\n");   /* 只是下次还会重搬，不影响本次启动 */
+        } else {
+            SEGGER_RTT_printf(0, "[BOOT] installed OK\r\n");
+        }
+    } else {
+        SEGGER_RTT_printf(0, "[BOOT] already installed, skip copy\r\n");
     }
 #endif
 
