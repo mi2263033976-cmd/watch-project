@@ -29,6 +29,9 @@
 #define OTA_SLOT_A_ADDR     0x00100000UL
 #define OTA_SLOT_B_ADDR     0x00200000UL
 
+/* 临时：1 = 跳过搬运直接跳转（用于验证"交班"这一段，验完必须改回 0） */
+#define BOOT_SKIP_COPY      1
+
 /* ───────────────────── 元数据结构（跨工程契约） ───────────────────── */
 /* 改动这里必须同步改 App 侧 ota.h，否则两边读出来的字段对不上 */
 typedef struct {
@@ -248,10 +251,14 @@ void boot_run(void)
                       (unsigned)meta.len, (unsigned)meta.crc);
 
     /* ② 搬家 */
+#if BOOT_SKIP_COPY
+    SEGGER_RTT_printf(0, "[BOOT] SKIP_COPY=1, 不搬，直接跳\n");
+#else
     if (boot_copy_image(meta.slot, meta.len, meta.crc) == 0U) {
         SEGGER_RTT_printf(0, "[BOOT] copy FAILED -> recovery\r\n");
         boot_recovery_mode();
     }
+#endif
 
     /* ③ 交班 */
     SEGGER_RTT_printf(0, "[BOOT] jumping to app\r\n");

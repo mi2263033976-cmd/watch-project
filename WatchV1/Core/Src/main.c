@@ -129,7 +129,13 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
+  /* 本工程链接在 0x08004000（前面 16 KB 留给 bootloader），向量表必须跟着搬。
+     放在 HAL_Init 之前：越早生效越好，否则第一个中断就用错表。 */
+  SCB->VTOR = 0x08004000UL;
 
+  /* bootloader 跳过来前关过中断（PRIMASK=1），复位时它是 0 —— 必须补回来，
+     否则 SysTick 不跳，HAL_Delay 永远返回不了，卡死在第一个延时里 */
+  __enable_irq();
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
