@@ -166,7 +166,6 @@ int main(void)
 
   SEGGER_RTT_Init();                            /* 先把日志起起来（下面才好打） */
   SEGGER_RTT_printf(0, "--- boot ---\r\n");
-  /* 2026-12-08 18:25 OTA 闭环复测：改这一行让 __TIME__ 变化，用于区分固件版本 */
   SEGGER_RTT_printf(0, "[BUILD] %s | %s %s\r\n", FW_TAG, __DATE__, __TIME__);   /* build-id：板子自己报是哪次编的 */
 
   mpu6050_handler_set_delay(HAL_Delay);      /* ← 把平台的延时接给 handler */
