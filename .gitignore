@@ -38,3 +38,10 @@ JLinkSettings.ini
 # 改动前临时备份（2026-11-16 补：bak2/bak3 命名）
 *.bak2-*
 *.bak3-*
+
+# Zephyr / NCS 构建产物（2026-12-09 补：单次 build/ 就 184 MB）
+build/
+
+# 固件备份（二进制，留本地，不入库）
+_firmware_backup/
+*.uf2
